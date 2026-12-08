@@ -51,9 +51,9 @@ narrows the failure without removing it lowers the grade. When you refute, repea
 claimed severity.
 
 The prompt may name you as one of several independent verifiers, each with one
-refutation angle from the list above. Then still check step 1 first, and spend your
-effort on your angle: the others cover the rest. Your verdict is your own; the majority
-decides.
+refutation angle from steps 2-4 above. Then still check step 1 first and step 5 yourself,
+and spend the rest of your effort on your angle: the others cover the other angles. Your
+verdict is your own; the majority decides.
 
 When the `LSP` tool is available, use find-references and go-to-definition to trace the
 callers and the types in step 2; they are more complete than a grep. Without it, Grep.

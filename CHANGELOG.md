@@ -1,5 +1,15 @@
 # Changelog
 
+## review-kit 0.5.3
+
+A fix from a review of the repository by review-kit.
+
+- **Every vote checks whether a finding is a real defect or a preference.** The three
+  vote angles split the verifier's steps 2-4, and each vote was told the others covered
+  the rest, so none was pointed at step 5. The findings that get several votes, the
+  critical and high ones, were checked least for a preference dressed up as a bug. Every
+  vote now runs steps 1 and 5 itself and spends the rest of its effort on its angle.
+
 ## token-audit 0.3.1
 
 Fixes from a review of the repository by review-kit.

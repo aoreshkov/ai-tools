@@ -335,7 +335,9 @@ A wrong critical or high finding costs the most, so each one gets three independ
 verifiers by default, and a medium or low one gets one. Each of several votes takes its own
 refutation angle, in this order: *reachability* (is there a guard the reviewer missed),
 *handled* (is it caught, retried or defaulted elsewhere) and *deliberate* (is there a design
-reason the code bears out). Past three votes the angles repeat. All votes use the one
+reason the code bears out). Past three votes the angles repeat. Every vote still checks
+that the cited code says what the finding claims, and whether it is a real defect or a
+preference. All votes use the one
 verifier agent with the angle in the prompt, so they share its prompt cache.
 
 The majority of the votes that ruled decides. A vote that failed (a stall, an API error, no

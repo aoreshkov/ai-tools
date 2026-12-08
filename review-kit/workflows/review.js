@@ -98,7 +98,7 @@ export const meta = {
 
 // Equal to review-kit/.claude-plugin/plugin.json `version` (a test checks).
 // Not in meta, which must stay a pure literal.
-const SCRIPT_VERSION = '0.5.2'
+const SCRIPT_VERSION = '0.5.3'
 
 function posInt(value, fallback) {
   return Number.isInteger(value) && value > 0 ? value : fallback
@@ -1145,8 +1145,11 @@ function reviewPrompt(job) {
 
 // The angles a finding's votes split between, in this order, so several
 // skeptics look for different ways it can be wrong instead of repeating one
-// another. The angle goes in the prompt, not in a separate agent file, so
-// every vote shares the verifier's prompt-cache prefix.
+// another. They split verifier.md's steps 2-4; steps 1 (does the code say it)
+// and 5 (defect or preference) are cheap and every vote runs them, so no
+// split leaves a preference dressed as a bug unchecked. The angle goes in the
+// prompt, not in a separate agent file, so every vote shares the verifier's
+// prompt-cache prefix.
 const VOTE_ANGLES = [
   {
     id: 'reachability',
@@ -1332,8 +1335,9 @@ function verifyPrompt(finding, angle, of) {
       '',
       'You are one of ' + of + ' independent verifiers of this finding, each with its own refutation',
       'angle. Yours is **' + angle.id + '**. ' + angle.hunt,
-      'Check first that the cited code says what the finding claims, then spend your effort on',
-      'your angle; the other verifiers cover the rest.',
+      'Check first that the cited code says what the finding claims, and whether it is a real',
+      'defect or a preference: those two checks are every verifier\'s own. Spend the rest of',
+      'your effort on your angle; the other verifiers cover the other angles.',
     )
   }
   return lines.join('\n')
