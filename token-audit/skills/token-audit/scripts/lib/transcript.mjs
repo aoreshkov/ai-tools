@@ -171,9 +171,14 @@ function promptText(content) {
   return text || null
 }
 
+// A usage block without one token count in it is no usage: if the fields are renamed or
+// moved, the call is counted as without usage instead of as a call that cost nothing.
+const TOKEN_FIELDS = ['input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens', 'output_tokens']
+const finite = v => typeof v === 'number' && Number.isFinite(v)
+
 function readUsage(u) {
-  if (!u || typeof u !== 'object') return null
-  const n = v => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
+  if (!u || typeof u !== 'object' || !TOKEN_FIELDS.some(k => finite(u[k]))) return null
+  const n = v => (finite(v) ? v : 0)
   return {
     in: n(u.input_tokens),
     cw: n(u.cache_creation_input_tokens),

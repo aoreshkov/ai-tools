@@ -1,5 +1,25 @@
 # Changelog
 
+## token-audit 0.3.1
+
+Fixes from a review of the repository by review-kit.
+
+- **The CLI runs when its path goes through a symlink or junction.** Node loads the script
+  by its real path, and the check that it was started as a program compared that with the
+  path as given, so `node audit.mjs` printed nothing and exited 0. A linked `~/.claude`,
+  `CLAUDE_CONFIG_DIR` or skill folder gave the skill an empty ranking with no error line.
+- **A subagent transcript that cannot be read no longer drops its session.** A file deleted
+  or locked between listing and reading made `rank` skip the whole session, and `session`
+  and `categories` exit 2. It is now left out of the session's figures and counted in a
+  warning: `N subagent transcript(s) unreadable [codes]; their tokens are left out`.
+- **A usage block without any token count is no usage.** It was read as a call of 0
+  tokens, so a renamed field would have ranked sessions at 0 with no warning. It now
+  counts toward the `without usage data` warning, and a session with only such records
+  is skipped as unreadable.
+- **Commands keep their backslashes.** To cut the working directory out of a command,
+  every `\` was turned into `/`, so `grep "a\.b"` showed as `grep "a/.b"`. The directory
+  is now cut from the command as it was run. Outside Windows, the match is case-sensitive.
+
 ## review-kit 0.5.2
 
 Fixes from a review of the repository by review-kit.

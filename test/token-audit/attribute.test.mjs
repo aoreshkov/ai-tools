@@ -98,6 +98,15 @@ test('describe shows paths relative to the session cwd', () => {
   assert.equal(describe({ name: 'Agent', input: { description: 'Map  the\nmodules' } }), 'Map the modules')
 })
 
+test('describe cuts the cwd out of a command and leaves its other backslashes alone', () => {
+  const sh = command => ({ name: 'Bash', input: { command } })
+  assert.equal(describe(sh('grep "a\\.b" C:\\work\\p\\x'), 'C:\\work\\p'), 'grep "a\\.b" x')
+  assert.equal(describe(sh("sed 's/\\t/ /' c:/Work/P/f.txt"), 'C:\\work\\p'), "sed 's/\\t/ /' f.txt")
+  assert.equal(describe(sh('cat src\\a.kt'), 'C:\\work\\p'), 'cat src\\a.kt')
+  // A POSIX cwd is matched with its case: /Work/p is another directory.
+  assert.equal(describe(sh('ls /Work/p/x /work/p/y'), '/work/p'), 'ls /Work/p/x y')
+})
+
 test('result estimates: chars / 3.5, images a fixed 1,600', () => {
   assert.equal(estimateTokens({ chars: 350, images: 0 }), 100)
   assert.equal(estimateTokens({ chars: 700, images: 1 }), 1800)

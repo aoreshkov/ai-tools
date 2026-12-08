@@ -51,7 +51,8 @@ From the tool name, and for shell commands from the leading command after `cd`,
 transcripts folder, `<config>/projects/<name>`, or its working directory, which is mapped to
 that folder (the warning says which folder was used). A transcript that cannot be read is
 skipped and named, with its error code; text output names the first five and counts the
-rest, and `--json` lists them all.
+rest, and `--json` lists them all. A subagent transcript that cannot be read is left out
+of its session's figures and counted in a warning; the session is still listed.
 
 ## Limits
 
@@ -60,6 +61,8 @@ rest, and `--json` lists them all.
   characters or bidi controls, in text and in `--json`, so they cannot recolour, rewrite or
   reorder the output. A timestamp that is not an ISO date and time is counted in a warning
   and left out.
+- An assistant record whose usage block holds none of the four token counts is counted as
+  without usage data, not as a call of 0 tokens.
 - Only this machine's transcripts. For ongoing or team-wide tracking, Claude Code's
   OpenTelemetry export (`claude_code.token.usage`, `api_request` and `tool_result`
   events) is the supported source; `/usage` shows billing figures.
