@@ -1,7 +1,7 @@
 import type { On } from 'claude-code'
 import { describe, expect, mock, test } from 'claude-code/testing'
 
-import { alertText, bar, branchOf, clip, dirsUp, gitDirOf, level, modelName, place, toMeter, tokens, until } from '../hooks/format'
+import { alertText, bar, branchOf, clip, dirsUp, gitDirOf, isMissing, level, modelName, place, toMeter, tokens, until } from '../hooks/format'
 
 // 2026-10-11T12:00:00Z, the mock clock's start
 const NOW = Date.parse('2026-10-11T12:00:00Z')
@@ -36,12 +36,13 @@ const COMMAND = {
 const REPO = { root: 'C:\\work\\ai-tools', remote: null, internal: false, name: null }
 
 // Answers the band's live reads of the session's folder, model and repository; `files`
-// stands for the disk, a path not in it is missing, and `reads` lists each path asked for
+// stands for the disk, a path not in it is missing, an Error in it is a read that fails
+// that way, and `reads` lists each path asked for
 const stubSession = (
   on: On,
   cwd = 'C:\\work\\ai-tools',
   root = 'C:\\work\\ai-tools',
-  files: Record<string, string> = { 'C:/work/ai-tools/.git/HEAD': 'ref: refs/heads/main\n' },
+  files: Record<string, string | Error> = { 'C:/work/ai-tools/.git/HEAD': 'ref: refs/heads/main\n' },
   repo: typeof REPO | null | (() => typeof REPO | null) = REPO,
 ) => {
   on('session.cwd', () => ({ value: cwd }))
@@ -57,7 +58,10 @@ const stubSession = (
     reads.push(path)
     const key = Object.keys(files).find(k => path === k || path.endsWith(`/${k}`))
     const text = key === undefined ? undefined : files[key]
-    if (text === undefined) throw new Error(`ENOENT: ${e.path}`)
+    // A deny rejects the plugin's call with its reason, as the engine's read rejects with
+    // the errno; a hook that threw would be skipped, and the call would fail another way
+    if (text === undefined) return { deny: `read ${e.path} failed: ENOENT` }
+    if (text instanceof Error) return { deny: text.message }
     return { value: text }
   })
   return { files, reads }
@@ -125,6 +129,16 @@ describe('format', () => {
     expect(gitDirOf('gitdir: \\\\server\\repo\\.git', 'C:/w')).toBe('\\\\server\\repo\\.git')
     expect(gitDirOf('gitdir: ../.git/modules/lib', '/repo/lib')).toBe('/repo/lib/../.git/modules/lib')
     expect(gitDirOf('[core]', '/repo')).toBeNull()
+  })
+
+  test('isMissing takes a missing file for absent, and a lock or a refusal for a failure', async () => {
+    expect(isMissing(new Error('read C:\\work\\ai-tools\\.git\\HEAD failed: ENOENT'))).toBe(true)
+    expect(isMissing(new Error('ENOTDIR: not a directory, open \'/w/fix/.git/HEAD\''))).toBe(true)
+    expect(isMissing(Object.assign(new Error('cannot open'), { code: 'EISDIR' }))).toBe(true)
+    expect(isMissing(new Error('EBUSY: resource busy or locked'))).toBe(false)
+    expect(isMissing(Object.assign(new Error('cannot open'), { code: 'EACCES' }))).toBe(false)
+    expect(isMissing(new Error('denied by a hook'))).toBe(false)
+    expect(isMissing(null)).toBe(false)
   })
 
   test('dirsUp walks from the working directory up to the repository root', async () => {
@@ -434,6 +448,26 @@ describe('hooks', () => {
     expect(await ui.find({ type: 'Text', text: /⎇ main$/ })).toBeDefined()
     expect(logs).toHaveLength(1)
     expect(logs[0]).toMatch(/^branch refresh failed: /)
+  })
+
+  test('a HEAD that is there but cannot be read keeps the branch last read, and logs why', async ($, on) => {
+    mock.clock(on, { now: NOW })
+    const { files } = stubSession(on)
+    on('ui.status', () => ({ value: undefined }))
+    on('session.measure', ($, e) => ({ changed: e.changed }))
+    const logs: string[] = []
+    on('ui.log', ($, e) => {
+      logs.push(e.text)
+      return { value: undefined }
+    })
+
+    await $.session.measure({ ...CALM, changed: ['context'] })
+    files['C:/work/ai-tools/.git/HEAD'] = new Error('EBUSY: resource busy or locked')
+    await $.session.measure({ ...CALM, changed: ['context'] })
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+    expect(await ui.find({ type: 'Text', text: /⎇ main$/ })).toBeDefined()
+    expect(logs).toHaveLength(1)
+    expect(logs[0]).toMatch(/^branch refresh failed: .*EBUSY/)
   })
 
   test('a measurement that cannot be read is logged, still reads the branch, and passes the result on', async ($, on) => {

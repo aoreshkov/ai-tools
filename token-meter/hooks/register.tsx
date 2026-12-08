@@ -5,7 +5,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import { alertText, bar, branchOf, clip, dirsUp, gitDirOf, label, level, modelName, place, toMeter, tokens, until } from './format'
+import { alertText, bar, branchOf, clip, dirsUp, gitDirOf, isMissing, label, level, modelName, place, toMeter, tokens, until } from './format'
 import type { Figures } from './format'
 
 const meter = atom({ plugin: 'token-meter', key: 'meter' } as const, null)
@@ -31,8 +31,13 @@ const record = async ($: EngineInterface, figures: Figures): Promise<void> => {
   $.ui.status(alertText(m))
 }
 
+// null only for a file that is not there. Any other failure rejects, so the branch
+// refresh logs it and keeps the branch last read instead of blanking it.
 const readText = ($: EngineInterface, path: string): Promise<string | null> =>
-  $.fs.read(path).catch(() => null)
+  $.fs.read(path).catch((error: unknown) => {
+    if (isMissing(error)) return null
+    throw error
+  })
 
 // The checked-out branch, from HEAD in the nearest `.git` at or above the working
 // directory; a worktree's `.git` file names its own HEAD. No git process runs.
