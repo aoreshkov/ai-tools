@@ -44,6 +44,34 @@ jobs:
       - name: token-meter tests
         run: claude plugin test ./token-meter
 
+  # `test` runs Node 24. This job holds the floors the docs promise: Node 22 for the whole
+  # suite, and Node 20 for token-audit, which users run on their own Node and whose code
+  # stays Node 20 compatible. No Claude Code and no model calls.
+  node-floor:
+    name: node --test on Node ${{ matrix.node }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - node: 22
+            tests: ''
+          - node: 20
+            tests: test/token-audit/*.test.mjs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Tests
+        env:
+          TESTS: ${{ matrix.tests }}
+        # Unquoted on purpose: the shell expands the glob, and an empty value runs every test.
+        run: node --test $TESTS
+
   # `validate .` reads only this repository, so a remote entry's wrong `path`, `ref` or `sha`,
   # and anything wrong inside the plugin it fetches, shows up only on install. No model calls.
   remote-plugins:
