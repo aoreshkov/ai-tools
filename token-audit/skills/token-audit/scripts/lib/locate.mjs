@@ -138,6 +138,15 @@ export function subagentMeta(file) {
   }
 }
 
+// A path with every symlink and junction resolved, or null when it cannot be resolved.
+export function realPath(file) {
+  try {
+    return fs.realpathSync(file)
+  } catch {
+    return null
+  }
+}
+
 // Lines of a file, read in chunks so a large transcript never becomes one string.
 export function* readLines(file) {
   const fd = fs.openSync(file, 'r')

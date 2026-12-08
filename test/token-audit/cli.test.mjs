@@ -186,6 +186,24 @@ test('exit codes: 0 ok, 1 usage error, 2 nothing found', () => {
   assert.equal(proc('rank', '--project', path.join(CONFIG, 'nowhere')).status, 2)
 })
 
+test('the CLI runs when started through a symlink or junction', () => {
+  const t = tempConfig()
+  try {
+    // A junction needs no privilege on Windows; elsewhere the type is ignored.
+    const link = path.join(t.dir, 'linked-scripts')
+    fs.symlinkSync(path.dirname(AUDIT), link, 'junction')
+    const r = spawnSync(process.execPath, [path.join(link, path.basename(AUDIT)), 'session', 'basic'], {
+      env: { ...process.env, CLAUDE_CONFIG_DIR: CONFIG }, encoding: 'utf8',
+    })
+    assert.equal(r.status, 0, r.stderr)
+    assert.match(r.stdout, /basic/)
+  } finally {
+    // Remove the link itself first, so cleanup never walks into the scripts it points at.
+    fs.rmSync(path.join(t.dir, 'linked-scripts'), { force: true })
+    t.done()
+  }
+})
+
 test('--exit-zero reports an error on stdout and exits 0', () => {
   const r = proc('rank', '--project', path.join(CONFIG, 'nowhere'), '--exit-zero')
   assert.equal(r.status, 0)
@@ -244,6 +262,24 @@ test('session and categories report a transcript they cannot read as nothing fou
     const r = audit([cmd, 'parallel'], { read: failing('parallel.jsonl', 'EBUSY') })
     assert.equal(r.code, 2, cmd)
     assert.match(r.stderr, /^token-audit: cannot read .*parallel\.jsonl: EBUSY$/)
+  }
+})
+
+test('a subagent transcript it cannot read is left out and counted; its session stays', () => {
+  const read = failing('agent-a1.jsonl', 'EBUSY')
+  const total = j => j.sessions.find(s => s.id === 'with-subagents').total
+  const without = JSON.parse(audit(['rank', '--project', FIXTURE_PROJECT, '--json', '--include-subagents', 'false']).stdout)
+  const r = audit(['rank', '--project', FIXTURE_PROJECT, '--json'], { read })
+  assert.equal(r.code, 0, r.stderr)
+  const j = JSON.parse(r.stdout)
+  assert.deepEqual(j.skipped, [])
+  assert.equal(total(j), total(without))
+  assert.ok(total(j) < 2050)
+  assert.match(r.stderr, /1 subagent transcript\(s\) unreadable \[1 EBUSY\]; their tokens are left out/)
+  for (const cmd of ['session', 'categories']) {
+    const s = audit([cmd, 'with-subagents', '--json'], { read })
+    assert.equal(s.code, 0, `${cmd}: ${s.stderr}`)
+    assert.match(JSON.parse(s.stdout).warnings.join('\n'), /1 subagent transcript\(s\) unreadable/, cmd)
   }
 })
 

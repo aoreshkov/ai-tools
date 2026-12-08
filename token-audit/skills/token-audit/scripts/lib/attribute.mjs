@@ -180,11 +180,17 @@ export function describe(tu, cwd) {
   else d = JSON.stringify(i)
   d = String(d ?? '').replace(/\s+/g, ' ').trim()
   if (cwd) {
-    const norm = s => s.replace(/\\/g, '/')
+    // The cwd is found in a copy with '/' for '\', and ASCII lowercased when the cwd is a
+    // Windows path, but cut from the original: the copy has the same length, and the rest
+    // of the text (a '\t' or '\.' in a command) stays as it was.
+    const windows = /^[a-zA-Z]:|\\/.test(cwd)
+    const norm = s => {
+      const t = s.replace(/\\/g, '/')
+      return windows ? t.replace(/[A-Z]/g, c => c.toLowerCase()) : t
+    }
     const base = norm(cwd).replace(/\/$/, '') + '/'
-    const nd = norm(d)
-    const at = nd.toLowerCase().indexOf(base.toLowerCase())
-    if (at >= 0) d = nd.slice(0, at) + nd.slice(at + base.length)
+    const at = norm(d).indexOf(base)
+    if (at >= 0) d = d.slice(0, at) + d.slice(at + base.length)
   }
   return d
 }

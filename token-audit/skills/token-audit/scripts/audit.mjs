@@ -11,7 +11,7 @@ import { pathToFileURL } from 'node:url'
 import { parseTranscript, safeName, TESTED_MAX_VERSION, compareVersions } from './lib/transcript.mjs'
 import { DEFAULT_WEIGHTS, analyzeSession, sessionTotals } from './lib/attribute.mjs'
 import {
-  AuditError, configDir, findSession, listSessions, projectForCwd, readLines, sessionFromPath, subagentFiles, subagentMeta,
+  AuditError, configDir, findSession, listSessions, projectForCwd, readLines, realPath, sessionFromPath, subagentFiles, subagentMeta,
 } from './lib/locate.mjs'
 // Paths are only joined and compared here; locate.mjs does all disk access.
 import { categoriesJson, categoriesText, rankJson, rankText, sessionJson, sessionText } from './lib/format.mjs'
@@ -44,7 +44,7 @@ export function run(argv, { env = process.env, cwd = process.cwd(), read = readL
       stdout.push(USAGE)
       return { code: 0, stdout: stdout.join('\n'), stderr: '' }
     }
-    const ctx = { ...opts, config: configDir(opts.configDir, env), cwd, read, meta, warnings: [], versions: new Set(), bad: 0, badVersions: 0, badTimestamps: 0, noUsage: 0 }
+    const ctx = { ...opts, config: configDir(opts.configDir, env), cwd, read, meta, warnings: [], versions: new Set(), bad: 0, badVersions: 0, badTimestamps: 0, noUsage: 0, badSubagents: [] }
     const result = COMMANDS[opts.command](ctx)
     stdout.push(result)
     stderr.push(...finishWarnings(ctx).map(w => `token-audit: warning: ${w}`))
@@ -131,28 +131,47 @@ function unreadable(parsed) {
   return parsed.stats.assistantRecords > 0 && !parsed.calls.some(c => c.usage) && parsed.sidechain.length === 0
 }
 
+// A file deleted, locked or unreadable between listing and reading: the system error's
+// code (ENOENT, EACCES, EISDIR, EPERM, EBUSY, ...). Node's own ERR_* codes are bugs here.
+const fileError = e => !(e instanceof AuditError) && typeof e?.code === 'string' && /^E[A-Z]+$/.test(e.code)
+
+// A subagent transcript that cannot be read is left out and counted; its session is kept.
+// load() adds a file's counters only once the file is read, so a failed one adds none.
+function loadSubagent(ctx, f) {
+  try {
+    return { ...load(ctx, f, { sidechain: true }), agentType: safeName(ctx.meta(f).agentType) }
+  } catch (e) {
+    if (!fileError(e)) throw e
+    ctx.badSubagents.push(e.code)
+    return null
+  }
+}
+
 function loadSession(ctx, s) {
   const parsed = load(ctx, s.file)
   // Not every .jsonl under a session is a transcript (a workflow keeps a journal there):
   // one without assistant records is not counted as a subagent.
   const subagents = !ctx.includeSubagents ? [] : subagentFiles(s.projectDir, s.id)
-    .map(f => ({ ...load(ctx, f, { sidechain: true }), agentType: safeName(ctx.meta(f).agentType) }))
-    .filter(p => p.stats.assistantRecords > 0)
+    .map(f => loadSubagent(ctx, f))
+    .filter(p => p && p.stats.assistantRecords > 0)
   return { parsed, subagents }
 }
-
-// A file deleted, locked or unreadable between listing and reading: the system error's
-// code (ENOENT, EACCES, EISDIR, EPERM, EBUSY, ...). Node's own ERR_* codes are bugs here.
-const fileError = e => !(e instanceof AuditError) && typeof e?.code === 'string' && /^E[A-Z]+$/.test(e.code)
 
 const SKIPPED_IDS = 5
 const NO_USAGE = 'assistant records without usable usage data'
 
+// "2 ENOENT, 1 EBUSY": how many of each reason, in the order first seen.
+function countReasons(reasons) {
+  const byReason = new Map()
+  for (const r of reasons) byReason.set(r, (byReason.get(r) || 0) + 1)
+  return byReason
+}
+const reasonList = byReason => [...byReason].map(([reason, n]) => `${n} ${reason}`).join(', ')
+
 // One warning for every skipped session, however many there are.
 function skippedWarning(skipped) {
-  const byReason = new Map()
-  for (const s of skipped) byReason.set(s.reason, (byReason.get(s.reason) || 0) + 1)
-  const reasons = [...byReason].map(([reason, n]) => `${n} ${reason}`).join(', ')
+  const byReason = countReasons(skipped.map(s => s.reason))
+  const reasons = reasonList(byReason)
   const ids = skipped.slice(0, SKIPPED_IDS).map(s => s.id).join(', ')
   const more = skipped.length > SKIPPED_IDS ? ` and ${skipped.length - SKIPPED_IDS} more` : ''
   const format = byReason.has(NO_USAGE) ? '; the transcript format may have changed' : ''
@@ -186,6 +205,9 @@ function finishWarnings(ctx) {
   if (ctx.badVersions) w.push(`${ctx.badVersions} record(s) with a version of unknown shape; their version was ignored`)
   if (ctx.badTimestamps) w.push(`${ctx.badTimestamps} record(s) with a timestamp of unknown shape; their timestamp was ignored`)
   if (ctx.noUsage) w.push(`${ctx.noUsage} assistant record(s) without usage data skipped`)
+  if (ctx.badSubagents.length) {
+    w.push(`${ctx.badSubagents.length} subagent transcript(s) unreadable [${reasonList(countReasons(ctx.badSubagents))}]; their tokens are left out`)
+  }
   return w
 }
 
@@ -293,7 +315,11 @@ function categories(ctx) {
 
 const COMMANDS = { rank, session, categories }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+// Node loads the entry point by its real path (unless --preserve-symlinks-main), so a
+// path through a symlink or junction is compared both as given and resolved.
+const isMain = arg => !!arg && [path.resolve(arg), realPath(arg)].some(p => p && pathToFileURL(p).href === import.meta.url)
+
+if (isMain(process.argv[1])) {
   const { code, stdout, stderr } = run(process.argv.slice(2))
   if (stdout) process.stdout.write(`${stdout}\n`)
   if (stderr) process.stderr.write(`${stderr}\n`)

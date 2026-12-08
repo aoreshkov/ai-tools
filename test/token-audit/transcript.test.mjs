@@ -127,6 +127,16 @@ test('tolerates missing fields and unknown record types', () => {
   assert.equal(p.stats.noUsage, 1)
 })
 
+test('a usage block without any token count is no usage, not a call that cost nothing', () => {
+  const p = parseTranscript([
+    '{"type":"assistant","message":{"id":"a","usage":{"tokens":{"input":5,"output":7}}}}',
+    '{"type":"assistant","message":{"id":"b","usage":{"input_tokens":null,"output_tokens":"7"}}}',
+    '{"type":"assistant","message":{"id":"c","usage":{"cache_read_input_tokens":0}}}',
+  ])
+  assert.deepEqual(p.calls.map(c => c.usage), [null, null, { in: 0, cw: 0, cr: 0, out: 0 }])
+  assert.equal(p.stats.noUsage, 2)
+})
+
 test('resultSize counts text characters and images', () => {
   assert.deepEqual(resultSize('abc'), { chars: 3, images: 0 })
   assert.deepEqual(resultSize([{ type: 'text', text: 'ab' }, { type: 'image' }, { type: 'tool_reference' }]), { chars: 2, images: 1 })
