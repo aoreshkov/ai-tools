@@ -790,6 +790,10 @@ test('a critical or high finding gets three votes, each with its own angle', asy
   assert.ok(verifiers.every(c => c.opts.agentType === 'review-kit:verifier'), 'one agent file for every angle')
   assert.match(verifiers[0].prompt, /one of 3 independent verifiers[\s\S]*Yours is \*\*reachability\*\*/)
   assert.match(verifiers[2].prompt, /Yours is \*\*deliberate\*\*/)
+  // No angle is "defect or preference": every vote runs that check itself
+  for (const v of verifiers) {
+    assert.match(v.prompt, /real\s+defect or a preference: those two checks are every verifier's own/)
+  }
   assert.equal(result.confirmed.length, 1)
   assert.deepEqual(result.confirmed[0].votes.map(v => [v.angle, v.refuted]),
     [['reachability', false], ['handled', false], ['deliberate', false]])
