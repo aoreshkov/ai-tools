@@ -32,8 +32,12 @@ export const meta = {
 //                    with reason 'needs-confirmation' and an `estimate` of
 //                    each choice's agents and tokens, so the caller can ask;
 //                    passing maxJobs, or setting a budget, is that choice.
-//   verify           false to skip the Verify phase entirely
-//   maxVerifyPerJob  findings per reviewer sent to verification (default 2)
+//   verify           false to skip the Verify phase entirely. A continuation
+//                    does not keep it, so a relaunch repeats it; with
+//                    `previous` it also leaves the findings that run left
+//                    unverified unchecked
+//   maxVerifyPerJob  findings per reviewer sent to verification (default 2);
+//                    not with verify: false
 //   votes            independent verifiers per finding, by the severity the
 //                    reviewer claimed: an integer from 1 to 5 for every
 //                    severity, or an object such as { medium: 3 }; a severity
@@ -76,11 +80,13 @@ export const meta = {
 //                    the pairs earlier runs reviewed, so the report states the
 //                    combined coverage. Its digest must match. It cannot be
 //                    combined with plan, carry, verifyOnly, mode, since,
-//                    changed, modules, lenses or verify.
+//                    changed, modules or lenses. Without a plan it only
+//                    re-verifies, so maxJobs, verify and maxVerifyPerJob do
+//                    not apply either.
 //
 // The caps bound the worst case at maxJobs * (1 + maxVerifyPerJob * V) + 2
 // agents, where V is the largest `votes` value (3 by default), plus V
-// verifiers per finding a `previous` left unverified. They default low on
+// verifiers per finding a `previous` left unverified (none with verify: false). They default low on
 // purpose: a review that costs more than reading the diff yourself does not
 // get run twice. Raise them for a full sweep.
 //
@@ -92,7 +98,7 @@ export const meta = {
 
 // Equal to review-kit/.claude-plugin/plugin.json `version` (a test checks).
 // Not in meta, which must stay a pure literal.
-const SCRIPT_VERSION = '0.5.1'
+const SCRIPT_VERSION = '0.5.2'
 
 function posInt(value, fallback) {
   return Number.isInteger(value) && value > 0 ? value : fallback
@@ -145,7 +151,9 @@ const KNOWN_ARGS = [
 
 // `previous` supplies each of these itself. Taking one from the caller as well
 // would be a silent choice between two sources, so the pair stops the run.
-const PREVIOUS_SUPPLIES = ['plan', 'carry', 'verifyOnly', 'mode', 'since', 'changed', 'modules', 'lenses', 'verify']
+// `verify` is not one of them: a continuation does not keep it, so the caller
+// repeats it, like votes.
+const PREVIOUS_SUPPLIES = ['plan', 'carry', 'verifyOnly', 'mode', 'since', 'changed', 'modules', 'lenses']
 
 // A verifyOnly run reviews nothing, so every argument that shapes a review
 // would be ignored there - and an ignored argument is a silent one.
@@ -353,7 +361,9 @@ function invalidArgs(a) {
   }
   if (has('verify') && typeof a.verify !== 'boolean') bad.push('verify must be true or false')
   if (has('votes')) bad.push(...votesProblems(a.votes))
-  if (has('votes') && a.verify === false) bad.push('votes does not apply with verify: false, which starts no verifier')
+  for (const key of ['votes', 'maxVerifyPerJob']) {
+    if (has(key) && a.verify === false) bad.push(key + ' does not apply with verify: false, which starts no verifier')
+  }
   if (has('agentPrefix') && typeof a.agentPrefix !== 'string') {
     bad.push('agentPrefix must be a string ("" when the agents live in .claude/agents/)')
   }
@@ -407,19 +417,26 @@ function invalidArgs(a) {
     } else {
       const p = a.previous
       const pairs = has('pairs') && isNameList(a.pairs) ? a.pairs : p.pairs
-      if (!p.plan && pairs.length) {
-        bad.push('previous has no plan, so it cannot review pairs; pass pairs: [] to only re-verify')
+      if (!p.plan) {
+        // A continuation without a plan runs as verifyOnly, which reviews
+        // nothing, so the review arguments `previous` does not already refuse
+        // would be ignored. pairs gets its own message below.
+        const ignored = REVIEW_ONLY_ARGS.filter(k => k !== 'pairs' && PREVIOUS_SUPPLIES.indexOf(k) === -1 && has(k))
+        for (const key of ignored) {
+          bad.push(key + ' does not apply: previous has no plan, so this run only re-verifies; leave ' + key + ' out')
+        }
+        if (pairs.length) bad.push('previous has no plan, so it cannot review pairs; pass pairs: [] to only re-verify')
       }
-      if (!pairs.length && !p.unverified.length) {
-        bad.push('previous leaves nothing to do: no pairs to review and no unverified findings')
+      if (!pairs.length && (!p.unverified.length || a.verify === false)) {
+        bad.push('previous leaves nothing to do: no pairs to review and ' + (p.unverified.length
+          ? 'verify: false re-verifies none of its unverified findings' : 'no unverified findings'))
       }
     }
     for (const key of PREVIOUS_SUPPLIES.filter(has)) {
       bad.push(key + ' cannot be combined with previous' + (
         key === 'modules' || key === 'lenses' ? '; narrow a continuation with pairs instead'
           : key === 'verifyOnly' ? ', which re-verifies its unverified findings; add pairs: [] to only verify'
-            : key === 'verify' ? ': a continuation verifies what it reviews; leave verify out'
-              : ', which supplies it; leave ' + key + ' out'))
+            : ', which supplies it; leave ' + key + ' out'))
     }
   }
   return bad
@@ -956,9 +973,10 @@ function lensYield(entries) {
 }
 
 // Every arg a continuation does not carry and the relaunch must repeat. Without
-// agentPrefix or agents, the relaunch looks for agents this run did not use.
-const SAME_ARGS = 'the same today, out, agentPrefix, agents, model, effort, votes and maxVerifyPerJob ' +
-  'as this run, each only if it had it'
+// agentPrefix or agents, the relaunch looks for agents this run did not use;
+// without verify: false, it starts verifiers the user turned off.
+const SAME_ARGS = 'the same today, out, agentPrefix, agents, model, effort, verify, votes and ' +
+  'maxVerifyPerJob as this run, each only if it had it'
 
 // What the rest of a run is likely to cost, for the caller to show the user at
 // needs-confirmation. Tokens are subagent tokens as /workflows counts them,
@@ -1018,14 +1036,29 @@ function finishedNext(left, unverified, capped, planned) {
   const parts = []
   if (left) parts.push(left + ' pairs unreviewed (capped or blocked)')
   if (unverified) parts.push(unverified + ' findings unverified')
-  const lines = [
-    'This run left ' + parts.join(' and ') + '. Ask the user whether to continue. If so, relaunch with ' +
-      'previous: this result\'s `continuation`, passed unchanged, plus ' + SAME_ARGS +
+  const relaunch = 'relaunch with previous: this result\'s `continuation`, passed unchanged, plus ' + SAME_ARGS
+  const lines = []
+  if (VERIFY) {
+    lines.push('This run left ' + parts.join(' and ') + '. Ask the user whether to continue. If so, ' + relaunch +
       (left ? ' and maxJobs: ' + left : '') + '. It ' +
       [left ? 'reviews those pairs' : '', unverified ? 're-verifies those findings' : ''].filter(Boolean).join(' and ') +
-      ', and its report states the coverage of both runs, so reuse out to replace this report.',
-  ]
-  if (left && unverified) lines.push('To only verify, add pairs: [].')
+      ', and its report states the coverage of both runs, so reuse out to replace this report.')
+    if (left && unverified) lines.push('To only verify, add pairs: [].')
+  } else {
+    // SAME_ARGS repeats verify: false, which reviews the left pairs and
+    // re-verifies nothing, so verifying is offered apart as leaving it out.
+    lines.push('This run left ' + parts.join(' and ') + ', with verification off. Ask the user whether ' +
+      'to continue, and whether to verify.')
+    if (left) {
+      lines.push('To review those pairs, still without verifying, ' + relaunch + ' and maxJobs: ' + left + '.')
+    }
+    if (unverified) {
+      lines.push('To ' + (left ? 'also ' : '') + 'verify the ' + unverified + ' unverified findings, ' +
+        (left ? 'relaunch the same way but' : relaunch + ', but') + ' leave verify out' +
+        (left ? '; that verifies what it reviews as well, and pairs: [] only verifies' : '') + '.')
+    }
+    lines.push('Its report states the coverage of both runs, so reuse out to replace this report.')
+  }
   if (capped) {
     lines.push('In the session that ran this workflow, relaunching it with resumeFromRunId and maxJobs: ' +
       planned + ' also reviews the capped pairs and reuses cached agents, without re-emitting the ' +
@@ -1637,9 +1670,9 @@ if (PREV) {
   log('Continuing an earlier run' +
     (PREV.version !== SCRIPT_VERSION ? ' made by review-kit ' + shown(PREV.version || 'before 0.3.0') : '') +
     ': ' + (VERIFY_ONLY ? 0 : WANT_PAIRS.length) + ' pairs to review, ' + PREV.unverified.length +
-    ' unverified findings to re-verify, ' + PREV.confirmed.length + ' confirmed findings carried, ' +
-    PRIOR_REVIEWED.length + ' pairs reviewed earlier.' +
-    (PREV.unverified.length ? ' The re-checks add ' + PREV.unverified.length + ' verifiers to the worst case.' : ''))
+    ' unverified findings ' + (VERIFY ? 'to re-verify' : 'kept unverified (verify: false)') + ', ' +
+    PREV.confirmed.length + ' confirmed findings carried, ' + PRIOR_REVIEWED.length + ' pairs reviewed earlier.' +
+    (VERIFY && PREV.unverified.length ? ' The re-checks add ' + PREV.unverified.length + ' verifiers to the worst case.' : ''))
 }
 
 if (VERIFY) {
@@ -2006,9 +2039,11 @@ log('Plan: ' + modules.length + ' modules x ' + lenses.length + ' lenses -> ' + 
 // made up front and never stops here.
 if (droppedJobs.length && !CAP_CHOSEN) {
   const rechecks = PREV ? PREV.unverified : []
+  // With verify: false the relaunch re-verifies none of them, so none is counted.
+  const priced = VERIFY ? rechecks : []
   const estimate = {
-    wouldRun: estimateFor(jobs.length, rechecks),
-    all: estimateFor(allJobs.length, rechecks),
+    wouldRun: estimateFor(jobs.length, priced),
+    all: estimateFor(allJobs.length, priced),
     basis: EST_BASIS,
   }
   log('Stopped before review: ' + allJobs.length + ' pairs apply, but the default cap of ' + MAX_JOBS +
@@ -2148,8 +2183,12 @@ const reviewing = !jobs.length ? Promise.resolve([]) : pipeline(
 // Findings a `previous` left unverified go to verifiers next to the review, so
 // a continuation is one run, not a review run and then a verify run. They are
 // not subject to maxVerifyPerJob: that budget is per reviewer, and these have
-// none in this run.
-const RECHECKS = PREV ? PREV.unverified.map(recheckFinding) : []
+// none in this run. With verify: false they are kept, unchecked, so the report
+// and the next continuation still hold them.
+const RECHECKS = PREV && VERIFY ? PREV.unverified.map(recheckFinding) : []
+const KEPT_UNVERIFIED = PREV && !VERIFY
+  ? PREV.unverified.map(f => ({ ...recheckFinding(f), verdict: null, verifyState: 'verification-off' }))
+  : []
 const rechecking = !RECHECKS.length ? Promise.resolve([]) : parallel(RECHECKS.map(f => () => verifyOne(f)))
 
 const [results, rechecked] = await Promise.all([reviewing, rechecking])
@@ -2179,7 +2218,7 @@ const leftPairs = applicable.map(pairLabel).filter(p => owed.has(p) && !reviewed
 
 const settledRechecks = settleChecks(rechecked, RECHECKS)
 
-return await finish(plan, settled.reduce((acc, r) => acc.concat(r.findings), []).concat(settledRechecks), {
+return await finish(plan, settled.reduce((acc, r) => acc.concat(r.findings), []).concat(settledRechecks, KEPT_UNVERIFIED), {
   planned: allJobs.length,
   reviewed: jobs.length - blockedPairs.length,
   capped: droppedJobs.length,
@@ -2304,10 +2343,12 @@ async function finish(plan, everyFinding, reviewCoverage, leftPairs) {
         ' split evenly and stay unverified' : '') + '.')
   }
 
-  const rechecked = VERIFY_ONLY ? everyFinding.length : PREV ? PREV.unverified.length : 0
+  const rechecked = VERIFY_ONLY ? everyFinding.length : PREV && VERIFY ? PREV.unverified.length : 0
+  const kept = !VERIFY_ONLY && PREV && !VERIFY ? PREV.unverified.length : 0
   log((VERIFY_ONLY ? 'Verification done: ' + everyFinding.length + ' findings re-checked -> '
     : 'Review done: ' + everyFinding.length + ' raw findings' +
-      (rechecked ? ' (' + rechecked + ' re-checked from an earlier run)' : '') + ' -> ') +
+      (rechecked ? ' (' + rechecked + ' re-checked from an earlier run)' : '') +
+      (kept ? ' (' + kept + ' kept unverified from an earlier run)' : '') + ' -> ') +
     confirmed.length + ' confirmed, ' + refuted.length + ' refuted, ' + unverified.length + ' unverified' +
     (duplicates ? ', ' + duplicates + ' exact duplicates merged' : '') +
     (superseded ? ', ' + superseded + ' copies settled by another verdict' : '') +

@@ -166,8 +166,8 @@ directly:
 | `modules`         | all                  | List of module names, for a narrow run                   |
 | `lenses`          | all                  | List of lens ids                                         |
 | `maxJobs`         | `12`, or from budget | Cap on module × lens reviewers; see [Before a capped run](#before-a-capped-run) |
-| `verify`          | `true`               | `false` skips verification; findings report as unconfirmed |
-| `maxVerifyPerJob` | `2`                  | Findings per reviewer sent to verification; the rest report as unverified |
+| `verify`          | `true`               | `false` skips verification; findings report as unconfirmed. Not kept by a continuation: pass it again |
+| `maxVerifyPerJob` | `2`                  | Findings per reviewer sent to verification; the rest report as unverified. Not with `verify: false` |
 | `votes`           | critical and high `3`, others `1` | Independent verifiers per finding, by claimed severity: `1` to `5` for all, or per severity (`{ medium: 3 }`); see [Votes](#votes) |
 | `agents`          | plugin agents        | Per-role agent overrides, e.g. `{ reviewer: "my:reviewer" }` |
 | `agentPrefix`     | `review-kit:`        | Namespace for the default agents; `""` when they live in `.claude/agents/` |
@@ -311,11 +311,15 @@ There are two ways to continue:
   third run still knows what the first one covered.
 
 With `previous`, `pairs` narrows what is reviewed, and `pairs: []` reviews nothing and
-only re-verifies. `maxJobs`, `maxVerifyPerJob`, `votes`, `model`, `effort`, `today`, `out`
-and the agent overrides work as usual. The continuation does not carry them, so `next`
-says which to pass again. `previous` supplies the plan, the mode and the diff, so
-passing `plan`, `carry`, `verifyOnly`, `mode`, `since`, `changed`, `modules`, `lenses` or
-`verify` with it stops the run as `bad-args`. So does a continuation that changed on the
+only re-verifies. `maxJobs`, `verify`, `maxVerifyPerJob`, `votes`, `model`, `effort`,
+`today`, `out` and the agent overrides work as usual. The continuation does not carry
+them, so `next` says which to pass again. With `verify: false` the relaunch reviews
+without verifying and keeps the earlier unverified findings as they are; leave it out to
+verify them. A continuation without a plan, from a `verifyOnly` run, only re-verifies, so
+`maxJobs`, `verify` and `maxVerifyPerJob` stop that run as `bad-args`. `previous`
+supplies the plan, the mode and the diff, so passing `plan`, `carry`, `verifyOnly`,
+`mode`, `since`, `changed`, `modules` or `lenses` with it stops the run as `bad-args`.
+So does a continuation that changed on the
 way: it carries a digest of its own content, because the calling model re-emits it,
 sometimes tens of kilobytes, and a mis-copy must not review something else.
 

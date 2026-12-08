@@ -1,5 +1,23 @@
 # Changelog
 
+## review-kit 0.5.2
+
+Fixes from a review of the repository by review-kit.
+
+- **`verify: false` survives a relaunch.** A `verify: false` run that stopped at
+  `needs-confirmation` could not be relaunched as `next` said without verification
+  coming back on: the continuation did not keep `verify`, `next` did not name it, and
+  passing it with `previous` stopped the run. Verifiers then ran that the user had turned
+  off and that the approved estimate never counted. `verify` can now go with `previous`,
+  and `next` names it among the args to repeat. With `verify: false`, a continuation
+  reviews its pairs without verifying and keeps the earlier unverified findings as they
+  are, and a finished run's `next` offers verifying them as a separate choice.
+- **`maxVerifyPerJob` with `verify: false` stops the run as `bad-args`,** as `votes`
+  already did. It was accepted and did nothing.
+- **A continuation without a plan refuses `maxJobs`, `verify` and `maxVerifyPerJob`.**
+  Such a continuation, from a `verifyOnly` run, only re-verifies, so the three were
+  ignored without a word. `previous` now refuses them there, as `verifyOnly` does.
+
 ## token-audit 0.3.0
 
 - **A session's subagents are broken down by agent type and model.** `session` prints a
