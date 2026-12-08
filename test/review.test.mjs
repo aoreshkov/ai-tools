@@ -208,8 +208,8 @@ test('a known argument with a value of the wrong shape stops the run', async () 
 test('well-formed values of every argument pass validation', async () => {
   const { result } = await run({
     mode: 'incremental', since: 'origin/main', changed: ['core/A.kt'], today: '2026-09-24',
-    out: 'r.md', modules: ['core'], lenses: ['security'], maxJobs: 2, verify: false,
-    maxVerifyPerJob: 1, agentPrefix: 'review-kit:', agents: { reviewer: 'review-kit:reviewer' },
+    out: 'r.md', modules: ['core'], lenses: ['security'], maxJobs: 2, verify: true,
+    maxVerifyPerJob: 1, votes: 1, agentPrefix: 'review-kit:', agents: { reviewer: 'review-kit:reviewer' },
     model: { reviewer: 'haiku' }, effort: 'xhigh', pairs: ['security @ core'], carry: [],
   }, quiet)
   assert.equal(result.ok, true, JSON.stringify(result))
@@ -892,6 +892,15 @@ test('votes of the wrong shape stop the run', async () => {
   }
   const off = await run({ votes: 3, verify: false }, quiet)
   assert.ok(off.result.invalid.some(m => /votes does not apply with verify: false/.test(m)))
+})
+
+test('maxVerifyPerJob with verify: false stops the run instead of being ignored', async () => {
+  const { result, calls } = await run({ maxVerifyPerJob: 5, verify: false }, quiet)
+  assert.equal(result.reason, 'bad-args')
+  assert.ok(result.invalid.some(m => m.startsWith('maxVerifyPerJob does not apply with verify: false')),
+    JSON.stringify(result.invalid))
+  assert.equal(calls.length, 0)
+  assert.equal((await run({ maxVerifyPerJob: 5, verify: true, maxJobs: 1 }, quiet)).result.ok, true)
 })
 
 test('a vote the runtime drops is a failed vote, not a lost finding', async () => {
@@ -1795,7 +1804,7 @@ test('a confirmation stop hands on a continuation, and previous plus maxJobs run
   assert.equal(stop.continuation.pairs.length, 15)
   assert.match(stop.next, /previous: this result's `continuation`/)
   assert.match(stop.next, /maxJobs: 15, maxJobs: 12, or pairs/)
-  assert.match(stop.next, /today, out, agentPrefix, agents, model, effort, votes and maxVerifyPerJob/)
+  assert.match(stop.next, /today, out, agentPrefix, agents, model, effort, verify, votes and maxVerifyPerJob/)
   const again = await run({ today: '2026-10-27', previous: stop.continuation }, dashboard)
   assert.equal(again.result.reason, 'needs-confirmation', 'the cap is still the caller\'s choice')
   const all = await run({ today: '2026-10-27', previous: stop.continuation, maxJobs: 15 }, dashboard)
@@ -1810,7 +1819,7 @@ test('a capped result and a result with unverified findings each say how to cont
   assert.match(first.next, /maxJobs: 3/)
   assert.match(first.next, /resumeFromRunId and maxJobs: 15/)
   assert.match(first.next, /To only verify, add pairs: \[\]/)
-  assert.match(first.next, /today, out, agentPrefix, agents, model, effort, votes and maxVerifyPerJob/)
+  assert.match(first.next, /today, out, agentPrefix, agents, model, effort, verify, votes and maxVerifyPerJob/)
   const onlyUnverified = await firstRun({ maxJobs: 15 })
   assert.match(onlyUnverified.next, /1 findings unverified/)
   assert.doesNotMatch(onlyUnverified.next, /resumeFromRunId|maxJobs/)
@@ -1828,7 +1837,6 @@ test('previous combined with an argument it supplies stops the run', async () =>
     [{ mode: 'full' }, 'mode'],
     [{ modules: ['core'] }, 'modules'],
     [{ lenses: ['security'] }, 'lenses'],
-    [{ verify: true }, 'verify'],
   ]) {
     const { result, calls } = await run({ previous: continuation, ...extra }, dashboard)
     assert.equal(result.reason, 'bad-args', key)
@@ -1869,6 +1877,69 @@ test('a previous of the wrong shape, or with nothing left, stops the run', async
   assert.equal(result.ok, true, 'one unverified finding is still work')
   const done = await run({ previous: { ...continuation, unverified: [] } }, dashboard)
   assert.equal(done.result.reason, 'bad-args', 'digest guards the edit')
+  assert.ok(done.result.invalid.some(m => m.startsWith('previous does not match its digest')))
+
+  // Re-digested, so the checks past the digest are the ones that stop the run.
+  const redigest = c => ({ ...c, digest: digestOf(c) })
+  const empty = redigest({ ...continuation, pairs: [], unverified: [] })
+  const planless = redigest({ ...continuation, plan: null })
+  for (const [args, prefix] of [
+    [{ previous: empty }, 'previous leaves nothing to do: no pairs to review and no unverified findings'],
+    [{ previous: continuation, pairs: [], verify: false }, 'previous leaves nothing to do: no pairs to review and verify: false'],
+    [{ previous: planless, pairs: ['security @ core'] }, 'previous has no plan, so it cannot review pairs'],
+  ]) {
+    const { result, calls } = await run(args, dashboard)
+    assert.equal(result.reason, 'bad-args', prefix)
+    assert.ok(result.invalid.some(m => m.startsWith(prefix)), JSON.stringify(result.invalid))
+    assert.equal(calls.length, 0)
+  }
+})
+
+test('a continuation without a plan refuses the review arguments it would ignore', async () => {
+  const first = (await run({ verifyOnly: [unverifiedEntry('Boom', 'high')] },
+    { ...quiet, verifier: () => { throw new Error('blocked') } })).result
+  assert.equal(first.continuation.plan, null)
+  for (const extra of [{ maxJobs: 20 }, { maxVerifyPerJob: 5 }, { verify: true }]) {
+    const key = Object.keys(extra)[0]
+    const { result, calls } = await run({ previous: first.continuation, ...extra }, quiet)
+    assert.equal(result.reason, 'bad-args', key)
+    assert.ok(result.invalid.some(m => m.startsWith(key + ' does not apply: previous has no plan')),
+      JSON.stringify(result.invalid))
+    assert.equal(calls.length, 0)
+  }
+  const plain = await run({ previous: first.continuation }, { ...quiet, verifier: () => ({ refuted: false, reason: 'holds' }) })
+  assert.equal(plain.result.mode, 'verify-only')
+  assert.deepEqual(plain.result.confirmed.map(f => f.title), ['Boom'])
+})
+
+test('verify: false goes with previous and keeps a relaunch from starting verifiers', async () => {
+  // A verify: false run stops at the default cap; following `next` keeps it off.
+  const stop = (await run({ today: '2026-10-27', verify: false }, dashboard)).result
+  assert.equal(stop.reason, 'needs-confirmation')
+  assert.match(stop.next, /effort, verify, votes/)
+  const all = await run({ today: '2026-10-27', previous: stop.continuation, verify: false, maxJobs: 15 }, dashboard)
+  assert.equal(all.result.ok, true)
+  assert.equal(all.of('reviewer').length, 15)
+  assert.equal(all.of('verifier').length, 0)
+  assert.equal(all.result.verification.enabled, false)
+
+  // Its unverified findings are kept, not re-checked, and still owed.
+  const capped = (await run({ today: '2026-10-27', verify: false, maxJobs: 12 }, dashboard)).result
+  assert.deepEqual(capped.unverified.map(f => f.line).sort(), [107, 70])
+  assert.match(capped.next, /with verification off/)
+  assert.match(capped.next, /still without verifying/)
+  assert.match(capped.next, /leave verify out/)
+  const off = await run({ previous: capped.continuation, verify: false }, dashboard)
+  assert.equal(off.of('verifier').length, 0)
+  assert.deepEqual(off.of('reviewer').map(c => c.opts.label), capped.coverage.cappedPairs)
+  assert.deepEqual(off.result.unverified.map(f => [f.line, f.verifyState]).sort(),
+    [[107, 'verification-off'], [70, 'verification-off']])
+  assert.equal(off.result.counts.rechecked, 0)
+
+  // Leaving verify out of the relaunch verifies them.
+  const on = await run({ previous: capped.continuation, pairs: [] }, dashboard)
+  assert.equal(on.of('verifier').length, 4, 'high gets 3 votes, medium 1')
+  assert.deepEqual(on.result.confirmed.map(f => f.line).sort(), [107, 70])
 })
 
 test('an incremental continuation whose since has a control character stops the run', async () => {
