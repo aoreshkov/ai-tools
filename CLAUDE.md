@@ -126,6 +126,8 @@ claude plugin test ./token-meter
 - Actions are pinned to full commit SHAs with a `# vX.Y.Z` comment; Dependabot bumps
   them. Never pin to a tag.
 - `CLAUDE_CODE_VERSION` in `.github/workflows/ci.yml` is pinned and bumped by hand.
+- The `node-floor` job runs `node --test` on Node 22 and the token-audit tests on Node 20,
+  the floors the docs promise. Move it with them.
 - The `remote-plugins` job installs every remote entry from a scratch config, checks that
   `ref` resolves to `sha`, and runs `validate --strict` on the fetched copy. It needs network
   access to the plugin repos but no model calls or login.

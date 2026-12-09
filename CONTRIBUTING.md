@@ -17,8 +17,9 @@ marketplace that lists all five.
 
 ## Checks
 
-Run all six before every commit. CI runs the same commands, and also installs each
-remote marketplace entry to check its pin. None of it calls the model.
+Run all six before every commit. CI runs the same commands on Node 24, runs `node --test`
+again on Node 22 and the token-audit tests on Node 20, and installs each remote
+marketplace entry to check its pin. None of it calls the model.
 
 ```bash
 node --test

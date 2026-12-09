@@ -668,7 +668,9 @@ can show its effort, and passes every request on unchanged.
 The workflow script is tested with no model calls: `test/review.test.mjs` runs it
 against stubbed `agent()`, `pipeline()` and `parallel()` and checks the plan, the caps,
 the verification partition, and every fail-loud path. It needs Node 22 or later. CI runs
-the same commands on every pull request and every push to `main`, with no model calls.
+the same commands on every pull request and every push to `main`, with no model calls. It
+runs them on Node 24, then runs `node --test` again on Node 22 and the token-audit tests
+on Node 20.
 
 ```bash
 node --test
