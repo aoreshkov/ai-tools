@@ -1,5 +1,18 @@
 # Changelog
 
+## token-meter 0.2.3
+
+A fix from a review of the repository by review-kit.
+
+- **A HEAD that is there but cannot be read keeps the branch last read.** Every failed
+  read of git's `HEAD` was taken for a missing file, so a lock or a refusal (`EBUSY`,
+  `EACCES`) blanked the branch until the next refresh, with nothing logged. Only a
+  missing file (`ENOENT`, or `ENOTDIR` through a worktree's `.git` file) now counts as
+  no repository there; any other failure is logged to the debug log and the band keeps
+  the branch it showed, as 0.2.2 already did for a failed repository read.
+- Tests: the test stub now rejects a missing file's read with its errno, as Claude Code
+  does, instead of throwing, which the test kit skipped.
+
 ## review-kit 0.5.3
 
 A fix from a review of the repository by review-kit.

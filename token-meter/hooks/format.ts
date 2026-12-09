@@ -85,6 +85,15 @@ export const gitDirOf = (dotGit: string, dir: string): string | null => {
   return /^([a-z]:)?[\\/]/i.test(path) ? path : `${dir}/${path}`
 }
 
+// Whether a rejected read means the file is not there, by the errno the engine passes on:
+// a missing path, a path through a file (`.git/HEAD` where `.git` is a worktree's file),
+// or a directory read as a file. A lock, a refusal or anything else is a failure.
+export const isMissing = (error: unknown): boolean => {
+  const code = (error as { code?: unknown } | null)?.code
+  const message = error instanceof Error ? error.message : String(error)
+  return [code, message].some(t => typeof t === 'string' && /\b(ENOENT|ENOTDIR|EISDIR)\b/.test(t))
+}
+
 // The working directory and its parents, nearest first, ending at the repository's root
 // when it is one of them; at most 32, so a root elsewhere cannot run the walk on.
 export const dirsUp = (cwd: string, root: string): string[] => {
