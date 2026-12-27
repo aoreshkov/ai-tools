@@ -5,7 +5,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import { alertText, bar, branchOf, clip, dirsUp, gitDirOf, isMissing, label, level, modelName, place, toMeter, tokens, until } from './format'
+import { alertText, bar, branchOf, clip, dirsUp, gitDirOf, isExpired, isMissing, label, level, modelName, place, toMeter, tokens, until } from './format'
 import type { Figures } from './format'
 
 const meter = atom({ plugin: 'token-meter', key: 'meter' } as const, null)
@@ -25,10 +25,18 @@ const guarded = async ($: EngineInterface, what: string, work: () => Promise<voi
   }
 }
 
+// Sets or clears the alert line from the figures last measured. The meter is read last, so
+// a measurement that lands meanwhile is the one the line shows.
+const refreshAlert = async ($: EngineInterface): Promise<void> => {
+  const now = await $.clock.now()
+  const m = await read($, meter)
+  $.ui.status(m === null ? undefined : alertText(m, now))
+}
+
 const record = async ($: EngineInterface, figures: Figures): Promise<void> => {
   const m = toMeter(figures)
   await update($, meter, () => m)
-  $.ui.status(alertText(m))
+  await refreshAlert($)
 }
 
 // null only for a file that is not there. Any other failure rejects, so the branch
@@ -105,9 +113,10 @@ export const register: Register = on => {
     } catch (error) {
       $.ui.log(`/token-meter not registered: ${String(error)}`, { to: 'debug' })
     }
-    // Keeps the reset countdowns current while the session is idle, and picks up a
-    // checkout made outside the session
+    // Keeps the reset countdowns current while the session is idle, drops the alert of a
+    // limit that has reset, and picks up a checkout made outside the session
     $.clock.every(60_000, () => {
+      void guarded($, 'alert refresh', () => refreshAlert($))
       void refreshBranch($)
       $.ui.invalidate('ui.render')
     })
@@ -181,8 +190,10 @@ export const register: Register = on => {
         {m.limits.map(l => (
           <Text key={l.kind}>
             <Text dimColor>{label(l.kind)} </Text>
-            <Text color={level(l.percentUsed)}>{Math.round(l.percentUsed)}%</Text>
-            {l.resetsAt === null || isNarrow ? '' : <Text dimColor> ↻{until(l.resetsAt, now)}</Text>}
+            {isExpired(l, now)
+              ? <Text dimColor>--</Text>
+              : <Text color={level(l.percentUsed)}>{Math.round(l.percentUsed)}%</Text>}
+            {l.resetsAt === null || isNarrow || isExpired(l, now) ? '' : <Text dimColor> ↻{until(l.resetsAt, now)}</Text>}
           </Text>
         ))}
         {m.usd === null || m.usd === 0 ? [] : [<Text key="usd" dimColor>${m.usd.toFixed(2)}</Text>]}
