@@ -46,7 +46,7 @@ export function run(argv, { env = process.env, cwd = process.cwd(), read = readL
       stdout.push(USAGE)
       return { code: 0, stdout: stdout.join('\n'), stderr: '' }
     }
-    ctx = { ...opts, config: configDir(opts.configDir, env), cwd, read, meta, warnings: [], versions: new Set(), bad: 0, badVersions: 0, badTimestamps: 0, noUsage: 0, badSubagents: [] }
+    ctx = { ...opts, config: configDir(opts.configDir, env), cwd, read, meta, warnings: [], versions: new Set(), bad: 0, badVersions: 0, badTimestamps: 0, noUsage: 0, badSubagents: [], badSubagentDirs: [] }
     const result = COMMANDS[opts.command](ctx)
     stdout.push(result)
     stderr.push(...warnings())
@@ -154,7 +154,7 @@ function loadSession(ctx, s) {
   const parsed = load(ctx, s.file)
   // Not every .jsonl under a session is a transcript (a workflow keeps a journal there):
   // one without assistant records is not counted as a subagent.
-  const subagents = !ctx.includeSubagents ? [] : subagentFiles(s.projectDir, s.id)
+  const subagents = !ctx.includeSubagents ? [] : subagentFiles(s.projectDir, s.id, (dir, code) => ctx.badSubagentDirs.push(code))
     .map(f => loadSubagent(ctx, f))
     .filter(p => p && p.stats.assistantRecords > 0)
   return { parsed, subagents }
@@ -191,7 +191,8 @@ const isUnder = (dir, root) => {
 // to the transcripts folder Claude Code keeps for it, and the warning says which.
 function projectDirFor(ctx) {
   const dir = path.resolve(ctx.cwd, ctx.project)
-  if (listSessions(dir).length || isUnder(dir, path.join(ctx.config, 'projects'))) return dir
+  // A working directory that cannot be listed can still have a transcripts folder.
+  if (isUnder(dir, path.join(ctx.config, 'projects')) || listSessions(dir, () => {}).length) return dir
   const p = projectForCwd(ctx.config, dir)
   if (p.warning) return dir
   ctx.warnings.push(`--project ${dir} holds no transcripts; using its transcripts folder ${p.dir}`)
@@ -211,14 +212,21 @@ function finishWarnings(ctx) {
   if (ctx.badSubagents.length) {
     w.push(`${ctx.badSubagents.length} subagent transcript(s) unreadable [${reasonList(countReasons(ctx.badSubagents))}]; their tokens are left out`)
   }
+  if (ctx.badSubagentDirs.length) {
+    w.push(`${ctx.badSubagentDirs.length} subagent folder(s) unreadable [${reasonList(countReasons(ctx.badSubagentDirs))}]; the tokens of any transcripts in them are left out`)
+  }
   return w
 }
+
+// A project folder that cannot be listed may hold the session looked for, or a second one
+// the prefix fits.
+const unsearched = ctx => (dir, code) => ctx.warnings.push(`cannot read ${dir}: ${code}; it was not searched`)
 
 function resolveTarget(ctx) {
   const t = ctx.target
   if (t.endsWith('.jsonl') || t.includes('/') || t.includes('\\')) return sessionFromPath(path.resolve(ctx.cwd, t))
   const projectDir = ctx.project ? projectDirFor(ctx) : projectForCwd(ctx.config, ctx.cwd).dir
-  return findSession(ctx.config, t, projectDir)
+  return findSession(ctx.config, t, projectDir, unsearched(ctx))
 }
 
 function rank(ctx) {
@@ -226,7 +234,7 @@ function rank(ctx) {
   let currentId = null
   if (ctx.session) {
     try {
-      const s = findSession(ctx.config, ctx.session)
+      const s = findSession(ctx.config, ctx.session, undefined, unsearched(ctx))
       projectDir = s.projectDir
       currentId = s.id
     } catch (e) {
@@ -296,11 +304,12 @@ function sessionData(ctx) {
   if (unreadable(parsed)) {
     throw new AuditError(`session ${s.id} has ${parsed.stats.assistantRecords} assistant records but no usable usage data; the transcript format may have changed`, 2)
   }
-  if (!parsed.calls.length) throw new AuditError(`session ${s.id} has no API calls yet`, 2)
+  const analysis = analyzeSession(parsed, { weights: ctx.weights, subagents })
+  if (!analysis.totals.all.calls) throw new AuditError(`session ${s.id} has no API calls yet`, 2)
   return {
     id: s.id, title: parsed.stats.title, first: parsed.stats.first, last: parsed.stats.last,
     versions: parsed.stats.versions, weights: ctx.weights,
-    analysis: analyzeSession(parsed, { weights: ctx.weights, subagents }),
+    analysis,
     top: ctx.top ? { actions: ctx.top, results: ctx.top, prompts: ctx.top, subagents: ctx.top } : DEFAULT_TOP,
   }
 }

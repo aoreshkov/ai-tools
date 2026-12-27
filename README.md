@@ -598,8 +598,10 @@ Definitions are in [`reference.md`](token-audit/skills/token-audit/reference.md)
 ### Permissions
 
 The skill pre-approves exactly one command, `node "<skill dir>/scripts/audit.mjs" …`,
-for Bash and for PowerShell. It runs nothing else, and the script only reads under your
-Claude config directory (`CLAUDE_CONFIG_DIR`, else `~/.claude`). It writes nothing.
+for Bash and for PowerShell, with any arguments. It runs nothing else. By default the
+script reads only under your Claude config directory (`CLAUDE_CONFIG_DIR`, else
+`~/.claude`); a transcript path, `--project` or `--config-dir` makes it read there instead,
+without a prompt. It writes nothing.
 
 The script also runs on its own:
 

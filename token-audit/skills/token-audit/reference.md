@@ -50,10 +50,13 @@ From the tool name, and for shell commands from the leading command after `cd`,
 
 `rank` takes the working directory's project by default. `--project` names another: its
 transcripts folder, `<config>/projects/<name>`, or its working directory, which is mapped to
-that folder (the warning says which folder was used). A transcript that cannot be read is
+that folder (the warning says which folder was used). A working directory reached through a
+symlink or junction is looked up by its real path too. A transcript that cannot be read is
 skipped and named, with its error code; text output names the first five and counts the
 rest, and `--json` lists them all. A subagent transcript that cannot be read is left out
-of its session's figures and counted in a warning; the session is still listed. When a
+of its session's figures and counted in a warning; the session is still listed. The same
+goes for a subagent folder that cannot be listed. A project folder that cannot be listed is
+an error, or, in a search for a session id, a warning that it was not searched. When a
 command ends in an error, the warnings collected until then follow the error line.
 
 ## Limits
@@ -63,6 +66,8 @@ command ends in an error, the warnings collected until then follow the error lin
   characters or bidi controls, in text and in `--json`, so they cannot recolour, rewrite or
   reorder the output. A timestamp that is not an ISO date and time is counted in a warning
   and left out.
+- A record Claude Code writes for a failed request (its four token counts are all 0) made no
+  API call and is not counted as one.
 - An assistant record whose usage block holds none of the four token counts is counted as
   without usage data, not as a call of 0 tokens.
 - Only this machine's transcripts. For ongoing or team-wide tracking, Claude Code's

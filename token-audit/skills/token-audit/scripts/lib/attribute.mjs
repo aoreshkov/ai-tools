@@ -103,17 +103,30 @@ function gitSubcommand(args) {
 // `:app:core:test` and `core:test` -> `:*:test`, so modules do not split one action.
 const collapseTask = t => t.replace(/^:?(?:[\w.-]+:)+/, ':*:')
 
+// Options whose value is the next argument, which would read as a task.
+const GRADLE_VALUE_OPTIONS = new Set([
+  '--tests', '-x', '--exclude-task', '-p', '--project-dir', '-b', '--build-file', '-c', '--settings-file',
+  '-I', '--init-script', '-g', '--gradle-user-home', '--include-build', '--project-cache-dir', '--max-workers',
+  '--console', '--warning-mode', '--priority', '-F', '--dependency-verification', '-M', '--write-verification-metadata',
+  '--task', '--configuration', '--dependency',
+])
+
 function gradleTasks(args) {
   const tasks = []
-  for (const a of args) {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]
     if (/^\d*[<>]/.test(a)) break
-    if (!a.startsWith('-') && !a.includes('=')) tasks.push(collapseTask(a))
+    if (GRADLE_VALUE_OPTIONS.has(a)) i++
+    else if (!a.startsWith('-') && !a.includes('=')) tasks.push(collapseTask(a))
     if (tasks.length === 2) break
   }
   return tasks.join(' ')
 }
 
-const inPlace = args => args.some(a => a === '--in-place' || /^-[\w]*i/.test(a))
+// `-i`, alone or bundled after switches that take no value (`-pi`, `-ni`). One that takes a
+// value ends the bundle: the `i` in perl's `-Mstrict` or `-Ilib` is part of the value.
+const IN_PLACE = { sed: /^(?:-[nrEsuzb]*i|--in-place(?:=|$))/, perl: /^-[acflnpsStTuUwWX\d]*i/ }
+const editsInPlace = (head, args) => Object.hasOwn(IN_PLACE, head) && args.some(a => IN_PLACE[head].test(a))
 
 export function commandKey(command) {
   const { head, args } = normalizeCommand(command)
@@ -121,7 +134,7 @@ export function commandKey(command) {
   if (h === 'git') return ['git', gitSubcommand(args)].filter(Boolean).join(' ')
   if (h === 'gradlew' || h === 'gradle') return [h, gradleTasks(args)].filter(Boolean).join(' ')
   if (['npm', 'pnpm', 'yarn'].includes(h) && args[0] && !args[0].startsWith('-')) return `${h} ${args[0]}`
-  if ((h === 'sed' || h === 'perl') && inPlace(args)) return `${h} -i`
+  if (editsInPlace(h, args)) return `${h} -i`
   return head || '(empty)'
 }
 
@@ -166,7 +179,7 @@ export function commandCategory(command) {
   const { head, args, text } = normalizeCommand(command)
   const h = head.toLowerCase()
   if ((h === 'cat' || h === 'tee') && HEREDOC_TO_FILE.test(text) && (h === 'tee' || REDIRECT_TO_FILE.test(text.split('\n')[0]))) return 'edit'
-  if ((h === 'sed' || h === 'perl') && inPlace(args)) return 'edit'
+  if (editsInPlace(h, args)) return 'edit'
   if (EDIT_COMMANDS.has(h)) return 'edit'
   if (h === 'git' || h === 'gh') return 'git'
   if (READ_COMMANDS.has(h)) return 'read/search'
@@ -212,14 +225,18 @@ export function describe(tu, cwd) {
 // ---------------------------------------------------------------------------------------
 // Sessions
 
-// Usable calls: those with a usage block. Calls without one are counted by the parser.
-const usable = parsed => parsed.calls.filter(c => c.usage)
+// Usable calls: those with a usage block. Calls without one are counted by the parser. One
+// whose four counts are all 0 made no API call: Claude Code writes such a placeholder for an
+// API error, and it would count as a call with an empty context.
+const madeCall = c => c.usage && contextOf(c.usage) + c.usage.out > 0
+const usable = parsed => parsed.calls.filter(madeCall)
+const usableSidechain = parsed => parsed.sidechain.filter(madeCall)
 
 // Totals of one session: its main transcript plus subagent transcripts.
 export function sessionTotals(parsed, subagents = [], weights = DEFAULT_WEIGHTS) {
   const calls = usable(parsed)
   const main = sumUsage(calls.map(c => c.usage))
-  const sub = sumUsage([...parsed.sidechain, ...subagents.flatMap(usable)].map(c => c.usage))
+  const sub = sumUsage([...usableSidechain(parsed), ...subagents.flatMap(usable)].map(c => c.usage))
   const all = sumUsage([])
   for (const k of ['calls', 'in', 'cw', 'cr', 'out', 'total']) all[k] = main[k] + sub[k]
   return {
@@ -234,7 +251,7 @@ export function sessionTotals(parsed, subagents = [], weights = DEFAULT_WEIGHTS)
 // Every usable response of a session, subagents included, with its message id.
 export function sessionResponses(parsed, subagents = []) {
   const of = (list, sub) => list.map(c => ({ id: c.id, usage: c.usage, sub }))
-  return [...of(usable(parsed), false), ...of(parsed.sidechain, true), ...of(subagents.flatMap(usable), true)]
+  return [...of(usable(parsed), false), ...of(usableSidechain(parsed), true), ...of(subagents.flatMap(usable), true)]
 }
 
 // Totals over several sessions, given each one's responses. A forked session's transcript
@@ -266,8 +283,7 @@ export function projectTotals(sessions, weights = DEFAULT_WEIGHTS) {
 
 // Subagent usage by agent type and model, largest first. A subagent transcript carries
 // its `agentType` (null when unknown); sidechain records in the parent have none. A
-// transcript counts toward every group one of its calls falls in. Groups without tokens
-// (records that made no API call) are left out.
+// transcript counts toward every group one of its calls falls in.
 export function subagentBreakdown(parsed, subagents = [], weights = DEFAULT_WEIGHTS) {
   const groups = new Map()
   const add = (agentType, c, transcript) => {
@@ -277,14 +293,13 @@ export function subagentBreakdown(parsed, subagents = [], weights = DEFAULT_WEIG
     g.usages.push(c.usage)
     if (transcript != null) g.transcripts.add(transcript)
   }
-  for (const c of parsed.sidechain) add(null, c, null)
+  for (const c of usableSidechain(parsed)) add(null, c, null)
   subagents.forEach((s, i) => { for (const c of usable(s)) add(s.agentType ?? null, c, i) })
   return [...groups.values()]
     .map(g => {
       const t = sumUsage(g.usages)
       return { agentType: g.agentType, model: g.model, transcripts: g.transcripts.size, ...t, costEq: costEq(t, weights) }
     })
-    .filter(g => g.total > 0)
     .sort((a, b) => b.total - a.total || String(a.agentType).localeCompare(String(b.agentType)) || String(a.model).localeCompare(String(b.model)))
 }
 

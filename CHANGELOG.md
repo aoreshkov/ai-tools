@@ -79,6 +79,27 @@ A fix from a review of the repository by review-kit.
 - Tests: the test stub now rejects a missing file's read with its errno, as Claude Code
   does, instead of throwing, which the test kit skipped.
 
+## token-audit 0.3.3
+
+Fixes from a review of the repository by review-kit.
+
+- **A folder that cannot be read is no longer taken for an empty one.** A project folder
+  that could not be listed (`EACCES`, `EIO`, `EMFILE`) was reported as having no
+  transcripts, and a subagent folder dropped its tokens from the totals without a word.
+  The first is now an error with its code, or a warning when searching every project for a
+  session id; the second is counted in a warning.
+- **The record of an API error is no longer a call.** Claude Code writes one with zero
+  tokens. Each added a call and a reply, and lowered the average context, so a session
+  that ended in an error showed a context of 0 at 100% of its calls.
+- **`--project` finds a working directory reached through a symlink or junction**, such as
+  `/tmp/app` on macOS, where Claude Code names the folder after `/private/tmp/app`.
+- **Gradle option values are not tasks.** `--tests com.foo.BarTest` made an action of its
+  own for every filter; `./gradlew :app:test` is now one action whatever it filters.
+- **`perl -Mstrict` and `perl -Ilib` are not edits.** Any `i` in a switch was read as `-i`.
+- The README's Permissions section says that the pre-approved command can read a path it is
+  given, not only the Claude config directory.
+- Tests: transcripts over the 1 MiB read size, and the category of each tool.
+
 ## token-audit 0.3.2
 
 Fixes from a review of the repository by review-kit.

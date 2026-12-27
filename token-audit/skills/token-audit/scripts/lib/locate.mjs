@@ -39,54 +39,65 @@ const isFile = p => {
     return false
   }
 }
-const subdirs = p => {
+// A folder's entries. One that is not there has none; one that is there and cannot be
+// listed (EACCES, EIO, EMFILE, ...) goes to `onError`, so it is never taken for empty.
+function entriesOf(dir, onError) {
   try {
-    return fs.readdirSync(p, { withFileTypes: true }).filter(e => e.isDirectory()).map(e => path.join(p, e.name))
-  } catch {
+    return fs.readdirSync(dir, { withFileTypes: true })
+  } catch (e) {
+    if (typeof e?.code !== 'string') throw e
+    if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') onError(dir, e.code)
     return []
   }
 }
+const subdirs = (dir, onError) => entriesOf(dir, onError).filter(e => e.isDirectory()).map(e => path.join(dir, e.name))
 
-// The project folder for the working directory. Returns { dir, warning }.
+// The project folder for the working directory. Returns { dir, warning }. Claude Code names
+// it after the real path, so a directory reached through a symlink is looked up by both.
 export function projectForCwd(config, cwd) {
   const root = projectsRoot(config)
-  const name = projectFolderName(cwd)
-  const dir = path.join(root, name)
-  if (isDir(dir)) return { dir }
-  if (name.length > MAX_FOLDER_NAME) {
+  const folderFor = p => {
+    const name = projectFolderName(p)
+    const dir = path.join(root, name)
+    if (isDir(dir)) return dir
+    if (name.length <= MAX_FOLDER_NAME) return null
     const prefix = name.slice(0, MAX_FOLDER_NAME)
-    const match = subdirs(root).filter(d => path.basename(d).startsWith(prefix))
-    if (match.length === 1) return { dir: match[0] }
+    const match = subdirs(root, () => {}).filter(d => path.basename(d).startsWith(prefix))
+    return match.length === 1 ? match[0] : null
   }
+  const real = realPath(cwd)
+  const found = folderFor(cwd) ?? (real && real !== cwd ? folderFor(real) : null)
+  if (found) return { dir: found }
+  const dir = path.join(root, projectFolderName(real ?? cwd))
   return { dir, warning: `no transcripts folder for ${cwd} (looked for ${dir}); pass --session <id>, or --project with the project's working directory or its folder under ${root}` }
 }
 
-export function listSessions(projectDir) {
-  let entries
-  try {
-    entries = fs.readdirSync(projectDir, { withFileTypes: true })
-  } catch {
-    return []
-  }
-  return entries
+const cannotList = (dir, code) => {
+  throw new AuditError(`cannot read ${dir}: ${code}`, 2)
+}
+
+export function listSessions(projectDir, onError = cannotList) {
+  return entriesOf(projectDir, onError)
     .filter(e => e.isFile() && e.name.endsWith('.jsonl'))
     .map(e => ({ id: e.name.slice(0, -'.jsonl'.length), file: path.join(projectDir, e.name) }))
     .sort((a, b) => a.id.localeCompare(b.id))
 }
 
 // A session by full id or unique prefix. Looks in `projectDir` first when given, then in
-// every project. Returns { id, file, projectDir }.
-export function findSession(config, idOrPrefix, projectDir) {
+// every project. Returns { id, file, projectDir }. A folder that cannot be listed is passed
+// to `onError` and the search goes on.
+export function findSession(config, idOrPrefix, projectDir, onError = cannotList) {
   const id = String(idOrPrefix || '').trim()
   if (!/^[\w.-]+$/.test(id)) throw new AuditError(`not a session id: ${JSON.stringify(id)}`, 1)
-  const dirs = projectDir ? [projectDir, ...subdirs(projectsRoot(config)).filter(d => d !== projectDir)] : subdirs(projectsRoot(config))
+  const all = subdirs(projectsRoot(config), onError)
+  const dirs = projectDir ? [projectDir, ...all.filter(d => d !== projectDir)] : all
   for (const dir of dirs) {
     const file = path.join(dir, `${id}.jsonl`)
     if (isFile(file)) return { id, file, projectDir: dir }
   }
   const matches = []
   for (const dir of dirs) {
-    for (const s of listSessions(dir)) if (s.id.startsWith(id)) matches.push({ ...s, projectDir: dir })
+    for (const s of listSessions(dir, onError)) if (s.id.startsWith(id)) matches.push({ ...s, projectDir: dir })
     if (projectDir && dir === projectDir && matches.length) break
   }
   if (matches.length === 1) return matches[0]
@@ -103,17 +114,12 @@ export function sessionFromPath(file) {
   return { id: path.basename(abs, '.jsonl'), file: abs, projectDir: path.dirname(abs) }
 }
 
-// Subagent transcripts: every .jsonl under <project>/<session-id>/, recursively.
-export function subagentFiles(projectDir, sessionId) {
+// Subagent transcripts: every .jsonl under <project>/<session-id>/, recursively. A folder
+// that cannot be listed is passed to `onError`: what is below it is missing from the list.
+export function subagentFiles(projectDir, sessionId, onError = cannotList) {
   const out = []
   const walk = dir => {
-    let entries
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true })
-    } catch {
-      return
-    }
-    for (const e of entries) {
+    for (const e of entriesOf(dir, onError)) {
       const p = path.join(dir, e.name)
       if (e.isDirectory()) walk(p)
       else if (e.isFile() && e.name.endsWith('.jsonl')) out.push(p)
