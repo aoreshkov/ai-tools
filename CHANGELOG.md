@@ -26,9 +26,16 @@ Fixes from a review of the repository by review-kit.
   MetricsSink decoy no longer claims more than its code does, for which a correct review
   could fail. The graders are stricter, so do not compare recall directly with releases
   before this one.
-  - Measured on 2.1.358, three real runs on the default models: 15 of 15 defects
-    confirmed, and 0 of 12 decoy checks confirmed. Each run took 106-118 s and cost
-    $2.06-2.95.
+  - Measured on 2.1.358, three real runs per setting:
+    - Default models: 15 of 15 defects confirmed, and 0 of 12 decoy checks confirmed.
+    - `model: "opus"`: 15 of 15 defects confirmed, and 2 of 12 decoy checks confirmed.
+    - `model: "opus"` again, after the decoy fix below: 15 of 15 defects confirmed, and
+      0 of 12 decoy checks confirmed.
+    - Each run took 96-118 s and cost $1.98-2.95.
+  - Both decoy confirmations were one correct finding, not the defect the decoy imitates:
+    AssetHandler threw an `IOException` for a path with a NUL character, where any other
+    missing file returns null. An over-long path did the same. Both now return null. The
+    default models were not measured again after this fix.
 - `seeded-defects-real-run.mjs` does not count the scores of a run that lost a reviewer or a
   verifier, wrote no report, or did not run on the `--model` asked for. A timeout or Ctrl+C
   ends claude's whole process tree on Linux and macOS too, and the scaffold builds where
