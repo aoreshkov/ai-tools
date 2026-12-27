@@ -238,6 +238,13 @@ Cheaper reviewers find less. Verification catches what a weaker reviewer gets wr
 what it misses, so lower the reviewer model or effort for a quick pass, not for a release
 gate.
 
+The verifier stays at `high` because `medium` let more through. In three runs of the
+[seeded-defects case](#development) with every role at `medium` (0.5.6), all five defects
+were found each time, but in two runs the verifier confirmed that a correct path check had
+no test, a point it had refuted both times it came up in three runs at `high` (0.5.5).
+`medium` cost about 12% less per verifier. That is a small sample, so measure on your own
+code before relying on it.
+
 #### Incremental runs
 
 Claude computes the diff before launching the workflow — `git diff --name-only
@@ -780,9 +787,9 @@ took 96–118 seconds and cost $1.98–2.95 for 0.5.5 on 2.1.358. Pass
 `--keep` to keep the scratch directory. A session that timed out, crashed or exited
 non-zero fails the run whatever the graders say, and `result.json` then sets
 `defectScoresCount` to false. So does a run that lost a reviewer or a verifier, wrote no
-report, or was asked for a `--model` or `--effort` the workflow was not called with: `scoreProblems`
-and the console say which. On a timeout or Ctrl+C the script ends claude's whole process
-tree, the `.cmd` shim's included on Windows.
+report, or was asked for a `--model` or `--effort` the workflow was not called with:
+`scoreProblems` and the console say which. On a timeout or Ctrl+C the script ends claude's
+whole process tree, the `.cmd` shim's included on Windows.
 
 Release notes are in [CHANGELOG.md](CHANGELOG.md). To contribute, see
 [CONTRIBUTING.md](CONTRIBUTING.md); to report a vulnerability, see [SECURITY.md](SECURITY.md).
