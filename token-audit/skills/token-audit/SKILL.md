@@ -18,7 +18,8 @@ Arguments: $ARGUMENTS
 
 ## Steps
 
-1. If the ranking above is a `token-audit:` error line, report it and stop.
+1. If the ranking above starts with a `token-audit:` error line, report it with the warning
+   lines under it and stop.
 2. Choose what to break down:
    - a session id or id prefix in the arguments: that session only;
    - a number N in the arguments: rerun the ranking with
@@ -30,7 +31,8 @@ Arguments: $ARGUMENTS
    - `node "${CLAUDE_SKILL_DIR}/scripts/audit.mjs" session <id>`
    - `node "${CLAUDE_SKILL_DIR}/scripts/audit.mjs" categories <id>`
 4. Report, in this order and briefly:
-   - the ranking as a table: session, date, total, cost-eq, calls, title;
+   - the ranking as a table: session, date, total, cost-eq, calls, title; if a line above
+     the table counts repeated calls, say that these sessions share them;
    - per chosen session: its 3 costliest actions, its largest results by carry, its
      costliest prompts, its category split, and its subagents by agent type and model
      when the output has that table;

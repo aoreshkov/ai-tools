@@ -12,7 +12,11 @@
     "sessions": 4,
     "total": 11085,
     "costEq": 11160,
-    "subagents": 1050
+    "subagents": 1050,
+    "repeated": {
+      "calls": 0,
+      "total": 0
+    }
   },
   "current": null,
   "sessions": [
@@ -30,6 +34,7 @@
       "cacheRead": 3500,
       "output": 370,
       "subagents": 0,
+      "repeated": 0,
       "peakContext": 3305,
       "compactions": 0,
       "current": false
@@ -48,6 +53,7 @@
       "cacheRead": 500,
       "output": 310,
       "subagents": 1050,
+      "repeated": 0,
       "peakContext": 900,
       "compactions": 0,
       "current": false
@@ -66,6 +72,7 @@
       "cacheRead": 700,
       "output": 40,
       "subagents": 0,
+      "repeated": 0,
       "peakContext": 500,
       "compactions": 1,
       "current": false
@@ -84,6 +91,7 @@
       "cacheRead": 150,
       "output": 50,
       "subagents": 0,
+      "repeated": 0,
       "peakContext": 300,
       "compactions": 0,
       "current": false

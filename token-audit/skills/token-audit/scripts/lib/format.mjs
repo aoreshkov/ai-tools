@@ -83,6 +83,7 @@ export function rankJson(d) {
       total: round(d.grand.total),
       costEq: round(d.grand.costEq),
       subagents: round(d.grand.sub),
+      repeated: { calls: d.grand.repeated.calls, total: round(d.grand.repeated.total) },
     },
     current: d.current ? { id: d.current.id, rank: d.current.rank } : null,
     sessions: d.sessions.slice(0, d.top).map(s => sessionRow(s)),
@@ -105,6 +106,7 @@ const sessionRow = s => ({
   cacheRead: round(s.totals.all.cr),
   output: round(s.totals.all.out),
   subagents: round(s.totals.sub.total),
+  repeated: round(s.repeated),
   peakContext: round(s.totals.peak),
   compactions: s.totals.compactions,
   current: Boolean(s.current),
@@ -112,10 +114,13 @@ const sessionRow = s => ({
 
 export function rankText(d) {
   const out = []
-  const topShare = share(d.sessions.slice(0, 3).reduce((a, s) => a + s.totals.all.total, 0), d.grand.total)
+  const topShare = share(d.sessions.slice(0, 3).reduce((a, s) => a + s.counted, 0), d.grand.total)
   out.push(`Token use by session - project ${d.project}`)
   out.push(`${d.sessions.length} sessions, ${tok(d.grand.total)} tokens (subagents ${tok(d.grand.sub)}), cost-eq ${tok(d.grand.costEq)}; top 3 = ${pct(topShare)} of tokens`)
   out.push(weightsLine(d.weights))
+  if (d.grand.repeated.calls) {
+    out.push(`${d.grand.repeated.calls} repeated call(s), ${tok(d.grand.repeated.total)} tokens, are in more than one session (a fork copies its parent): counted once above, in full in each row`)
+  }
   if (d.skipped.length) {
     const more = d.skipped.length > SKIPPED_SHOWN ? ` and ${d.skipped.length - SKIPPED_SHOWN} more` : ''
     out.push(`skipped ${d.skipped.length} unreadable session(s): ${d.skipped.slice(0, SKIPPED_SHOWN).map(s => shortId(s.id)).join(', ')}${more}`)

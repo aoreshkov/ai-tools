@@ -564,6 +564,8 @@ re-read that session's context on every step, the very cost it measures.
 
 - Totals per call come from the API's usage data in the transcript, so they are exact.
   Each response is counted once even though the transcript splits it over several records.
+  One copied into a forked session counts once in the project's totals too, while each
+  session's row shows its whole transcript.
 - `cost-eq` weights tokens by relative price (input 1, cache write 1.25, cache read 0.1,
   output 5). It is for comparing sessions; for billing figures use `/usage` or the Console.
 - Tool-result sizes and their carry (size times the later calls that re-read the result,

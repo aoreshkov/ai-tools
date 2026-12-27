@@ -5,11 +5,12 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { parseTranscript } from '../../token-audit/skills/token-audit/scripts/lib/transcript.mjs'
 import { readLines } from '../../token-audit/skills/token-audit/scripts/lib/locate.mjs'
 import {
-  REPLY, actionKey, analyzeSession, categoryBreakdown, commandCategory, commandKey, costEq, describe, estimateTokens, sessionTotals, subagentBreakdown,
+  REPLY, actionKey, analyzeSession, categoryBreakdown, commandCategory, commandKey, costEq, describe, estimateTokens, projectTotals, sessionTotals, subagentBreakdown,
 } from '../../token-audit/skills/token-audit/scripts/lib/attribute.mjs'
 
 const fixture = rel => fileURLToPath(new URL(`../fixtures/token-audit/projects/${rel}`, import.meta.url))
@@ -35,6 +36,54 @@ test('command keys strip cd, export and env prefixes', () => {
     ['', '(empty)'],
   ]
   for (const [cmd, key] of cases) assert.equal(commandKey(cmd), key, cmd)
+})
+
+test('quoted, nested and joined values are stripped whole', () => {
+  const cases = [
+    ['ROOT=$(git -C "$(pwd)" rev-parse HEAD); cat a.kt', 'cat'],
+    ['L=$(gh pr view 1 --jq \'select(.a=="b)c")\'); rg x', 'rg'],
+    ['N=$(( $(nproc) / 2 )); make', 'make'],
+    ['P="/a b":/usr/bin make', 'make'],
+    ['cd "/work dir"/demo && ls', 'ls'],
+    ['a=1\nb=2\ncat a.kt', 'cat'],
+    ['A= B=2 cat a.kt', 'cat'],
+    ["x=it's; cat a.kt", 'cat'],
+  ]
+  for (const [cmd, key] of cases) assert.equal(commandKey(cmd), key, cmd)
+})
+
+// Run in a process of its own: a pattern that backtracks exponentially would never return,
+// and node:test cannot stop a synchronous loop.
+test('commands with many assignments, equals signs or quotes are read in linear time', () => {
+  const commands = [
+    `${'a='.repeat(2000)} cmd`,
+    `${Array.from({ length: 500 }, (_, i) => `V${i}="x"`).join(' ')} cmd`,
+    `${'V="x"'.repeat(500)} cmd`,
+    `OTEL_RESOURCE_ATTRIBUTES=${Array.from({ length: 500 }, (_, i) => `k${i}=v`).join(',')} cmd`,
+    `export ${'a='.repeat(2000)} cmd`,
+    `x=${'$('.repeat(500)} cmd`,
+    `a=${'x'.repeat(1e7)} cmd`,
+  ]
+  const module = new URL('../../token-audit/skills/token-audit/scripts/lib/attribute.mjs', import.meta.url).href
+  const code = `const { commandKey } = await import(${JSON.stringify(module)}); console.log(JSON.stringify(${JSON.stringify(commands)}.map(commandKey)))`
+  const r = spawnSync(process.execPath, ['--input-type=module', '-'], { input: code, encoding: 'utf8', timeout: 20_000, maxBuffer: 1e7 })
+  assert.equal(r.error, undefined, 'timed out')
+  assert.equal(r.status, 0, r.stderr)
+  assert.deepEqual(JSON.parse(r.stdout).slice(0, 4), ['cmd', 'cmd', 'cmd', 'cmd'])
+})
+
+test('project totals count a response held by two sessions once', () => {
+  const r = (id, out, sub = false) => ({ id, sub, usage: { in: 0, cw: 0, cr: 0, out } })
+  const t = projectTotals([
+    [r('m1', 10), r('m2', 20), r('s1', 5, true), r('#3', 1)],
+    [r('m1', 10), r('m3', 40), r('s1', 5, true), r('#3', 1)],
+  ])
+  assert.equal(t.total, 77)
+  assert.equal(t.sub, 5)
+  assert.equal(t.costEq, 385)
+  assert.deepEqual(t.repeated, { calls: 2, total: 15 })
+  // '#3' is a line number standing for a missing id: two files' line 3 are two responses.
+  assert.deepEqual(t.perSession, [{ counted: 36, repeated: 0 }, { counted: 41, repeated: 15 }])
 })
 
 test('command keys keep git subcommands and collapse gradle module paths', () => {
