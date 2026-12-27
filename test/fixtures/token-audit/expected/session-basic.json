@@ -13,8 +13,19 @@
   "weights": {
     "in": 1,
     "cw": 1.25,
+    "cw1h": 2,
     "cr": 0.1,
-    "out": 5
+    "out": 5,
+    "crByModel": {
+      "claude-opus-5-5": 0.05,
+      "claude-opus-5-6": 0.05,
+      "claude-sonnet-5-5": 0.05,
+      "claude-sonnet-5-6": 0.05,
+      "claude-fable-5-1": 0.025,
+      "claude-fable-5-2": 0.025,
+      "claude-mythos-5-1": 0.025,
+      "claude-mythos-5-2": 0.025
+    }
   },
   "totals": {
     "calls": 4,

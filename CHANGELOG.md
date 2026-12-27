@@ -95,6 +95,19 @@ A fix from a review of the repository by review-kit.
 - Tests: the test stub now rejects a missing file's read with its errno, as Claude Code
   does, instead of throwing, which the test kit skipped.
 
+## token-audit 0.3.4
+
+- **`cost-eq` uses each model's cache prices and the cache lifetime.** Every cache read was
+  weighted 0.1 and every cache write 1.25. Reads cost 0.05 of the input price on Opus and
+  Sonnet 5.5 and 5.6, and 0.025 on Fable and Mythos 5.1 and 5.2; a one-hour cache write,
+  Claude Code's default for the main conversation on a subscription, costs 2. The two errors
+  pull in opposite directions. The output share of cost-eq follows the same weights. Do not
+  compare `cost-eq` figures with those of earlier versions.
+- `--weights` still takes four numbers, which apply to every model and cache lifetime. In
+  `--json`, `weights` gains `cw1h` and `crByModel` unless `--weights` is given.
+- Tested with transcripts of Claude Code up to 2.1.358, so a session on Opus 5.6, which needs
+  2.1.354, no longer warns that its figures may be wrong.
+
 ## token-audit 0.3.3
 
 Fixes from a review of the repository by review-kit.

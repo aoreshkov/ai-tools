@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { parseTranscript } from '../../token-audit/skills/token-audit/scripts/lib/transcript.mjs'
 import { readLines } from '../../token-audit/skills/token-audit/scripts/lib/locate.mjs'
 import {
-  REPLY, actionKey, analyzeSession, categoryBreakdown, categoryOf, commandCategory, commandKey, costEq, describe, estimateTokens, projectTotals, sessionTotals, subagentBreakdown,
+  REPLY, actionKey, analyzeSession, categoryBreakdown, categoryOf, commandCategory, commandKey, costEq, describe, estimateTokens, projectTotals, sessionResponses, sessionTotals, subagentBreakdown,
 } from '../../token-audit/skills/token-audit/scripts/lib/attribute.mjs'
 
 const fixture = rel => fileURLToPath(new URL(`../fixtures/token-audit/projects/${rel}`, import.meta.url))
@@ -272,6 +272,37 @@ test('cost-eq uses the given weights', () => {
   const t = { in: 1, cw: 2, cr: 10, out: 1 }
   assert.equal(costEq(t), 1 + 2.5 + 1 + 5)
   assert.equal(costEq(t, { in: 0, cw: 0, cr: 0, out: 1 }), 1)
+})
+
+test('cost-eq weights cache reads by model and cache writes by lifetime', () => {
+  const read = { in: 0, cw: 0, cr: 1000, out: 0 }
+  const reads = {
+    'claude-opus-5-6': 50, 'claude-opus-5-5[1m]': 50, 'us.anthropic.claude-sonnet-5-6-v1:0': 50, 'claude-sonnet-5-5-20260901': 50,
+    'claude-fable-5-2': 25, 'claude-mythos-5-1': 25,
+    // Not in the list: an older model, one whose ID only starts like a listed one, no model.
+    'claude-opus-5': 100, 'claude-haiku-5-5': 100, 'claude-opus-5-60': 100, 'claude-fable-5-20260101': 100,
+  }
+  for (const [model, expected] of Object.entries(reads)) assert.equal(Math.round(costEq(read, undefined, model)), expected, model)
+  assert.equal(costEq(read), 100)
+  const write = { in: 0, cw: 100, cw1h: 60, cr: 0, out: 0 }
+  assert.equal(costEq(write), 40 * 1.25 + 60 * 2)
+  // Four given weights apply to every model and lifetime.
+  const given = { in: 1, cw: 1.25, cr: 0.1, out: 5 }
+  assert.equal(costEq(write, given), 125)
+  assert.equal(costEq(read, given, 'claude-opus-5-6'), 100)
+})
+
+test('each call is weighted by its own model, in a session, a project and a subagent row', () => {
+  const call = (id, model, extra) => JSON.stringify({
+    type: 'assistant', ...extra, message: { id, model, usage: { cache_read_input_tokens: 1000, output_tokens: 10 } },
+  })
+  const parent = parseTranscript([call('a', 'claude-opus-5-6'), call('b', 'claude-opus-5'), call('c', 'claude-fable-5-2', { isSidechain: true })])
+  const sub = { ...parseTranscript([call('d', 'claude-sonnet-5-6')]), agentType: 'worker' }
+  const t = sessionTotals(parent, [sub])
+  assert.equal(t.mainCostEq, 100 + 150)
+  assert.equal(t.costEq, 100 + 150 + 75 + 100)
+  assert.equal(projectTotals([sessionResponses(parent, [sub])]).costEq, t.costEq)
+  assert.deepEqual(subagentBreakdown(parent, [sub]).map(r => [r.model, r.costEq]).sort(), [['claude-fable-5-2', 75], ['claude-sonnet-5-6', 100]])
 })
 
 // Claude Code writes such a record for an API error: no request was answered.
