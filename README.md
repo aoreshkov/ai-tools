@@ -653,7 +653,8 @@ long branch names.
   request, because the mod reads it from the request rather than from your settings. Rate
   limits show from the start.
 - The branch is read again after each response and once a minute, so a checkout made
-  outside the session can take up to a minute to show.
+  outside the session can take up to a minute to show. In a repository that uses git's
+  reftable format the band shows no branch, because its `HEAD` file does not name it.
 - It does not run under `--safe-mode` or `disableAllHooks`, in a folder you have not
   trusted, or where an organization allows only its own mods (`allowManagedModsOnly`).
 

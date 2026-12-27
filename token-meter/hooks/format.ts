@@ -76,10 +76,12 @@ export const alertText = (m: Meter, nowMs: number): string | undefined => {
 }
 
 // The branch a HEAD file names, or the commit's first 7 characters when HEAD is detached.
+// With git's reftable format HEAD is a stub that always names `.invalid`, which no branch
+// can be called: the real one is in a binary table, so there is none to show.
 export const branchOf = (head: string): string | null => {
   const text = head.trim()
   const ref = /^ref:\s*refs\/heads\/(.+)$/.exec(text)
-  if (ref !== null) return ref[1] ?? null
+  if (ref !== null) return ref[1] === '.invalid' ? null : (ref[1] ?? null)
   return /^[0-9a-f]{40,64}$/i.test(text) ? text.slice(0, 7) : null
 }
 
