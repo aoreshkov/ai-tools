@@ -137,6 +137,8 @@ describe('format', () => {
     expect(branchOf('a10af01c0ffee0123456789abcdef0123456789a\n')).toBe('a10af01')
     expect(branchOf('ref: refs/remotes/origin/main')).toBeNull()
     expect(branchOf('')).toBeNull()
+    // The stub git writes for `--ref-format=reftable`
+    expect(branchOf('ref: refs/heads/.invalid\n')).toBeNull()
   })
 
   test('gitDirOf follows a .git file to its directory', async () => {
@@ -211,12 +213,16 @@ describe('hooks', () => {
       expect(await ui.find({ type: 'Text', text: ' ↻2h10m' })).toBeDefined()
     }
 
+    // A minute idle with nothing changed, so no state write redraws the band for the clock
+    await clock.advance(60_000)
+    for (const ui of bands) expect(await ui.find({ type: 'Text', text: ' ↻2h9m' })).toBeDefined()
+
     // A checkout outside the session, then a minute idle with no response to measure
     files['C:/work/ai-tools/.git/HEAD'] = 'ref: refs/heads/next\n'
     await clock.advance(60_000)
     for (const ui of bands) {
       expect(await ui.find({ type: 'Text', text: /⎇ next$/ })).toBeDefined()
-      expect(await ui.find({ type: 'Text', text: ' ↻2h9m' })).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: ' ↻2h8m' })).toBeDefined()
       await ui.unmount()
     }
   })
@@ -424,7 +430,9 @@ describe('hooks', () => {
     stubSession(on)
     on('ui.status', () => ({ value: undefined }))
     on('session.measure', ($, e) => ({ changed: e.changed }))
+    const received: unknown[] = []
     on('turn.step', async function* ($, e) {
+      received.push({ ...e })
       return { turnId: e.turnId, index: e.index, answer: 'ok', toolUses: [], stopReason: 'end_turn', usage: null }
     })
 
@@ -439,6 +447,9 @@ describe('hooks', () => {
     await $.session.measure({ ...CALM, changed: ['context'] })
     expect((await step({ effort: 'high' })).answer).toBe('ok')
     await step({ effort: 'low', agentId: 'agent-1' })
+    // The hook only observes: both requests reach the engine as they were sent
+    const sent = { turnId: 't', index: 0, model: 'claude-opus-5-5', messageCount: 1 }
+    expect(received).toEqual([{ ...sent, effort: 'high' }, { ...sent, effort: 'low', agentId: 'agent-1' }])
 
     const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
     expect(await ui.find({ type: 'Text', text: ' high' })).toBeDefined()

@@ -1,5 +1,14 @@
 # Changelog
 
+## token-meter 0.2.5
+
+A fix from a review of the repository by review-kit.
+
+- **A repository in git's reftable format no longer shows its branch as `.invalid`.** Its
+  `HEAD` file is a stub that always names that branch. The band now shows no branch there.
+- Tests: the idle countdown is checked with nothing else changing, and the `turn.step`
+  hook is checked to pass each request on unchanged.
+
 ## token-meter 0.2.4
 
 A fix from a review of the repository by review-kit.
