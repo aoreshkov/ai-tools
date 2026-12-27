@@ -26,6 +26,9 @@ Fixes from a review of the repository by review-kit.
   MetricsSink decoy no longer claims more than its code does, for which a correct review
   could fail. The graders are stricter, so do not compare recall directly with releases
   before this one.
+  - Measured on 2.1.358, three real runs on the default models: 15 of 15 defects
+    confirmed, and 0 of 12 decoy checks confirmed. Each run took 106-118 s and cost
+    $2.06-2.95.
 - `seeded-defects-real-run.mjs` does not count the scores of a run that lost a reviewer or a
   verifier, wrote no report, or did not run on the `--model` asked for. A timeout or Ctrl+C
   ends claude's whole process tree on Linux and macOS too, and the scaffold builds where
