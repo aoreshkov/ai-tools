@@ -324,6 +324,75 @@ test('a subagent transcript it cannot read is left out and counted; its session 
   }
 })
 
+// A symlink to itself exists and cannot be listed (ELOOP), whoever runs the test.
+const unreadableDir = dir => fs.symlinkSync(dir, dir)
+const NO_LOOPS = { skip: process.platform === 'win32' && 'symlinks need a privilege on Windows' }
+
+test('a subagent folder it cannot list is counted; its session stays', NO_LOOPS, () => {
+  const t = tempConfig()
+  try {
+    const proj = path.join(t.dir, 'projects', 'p')
+    fs.mkdirSync(proj, { recursive: true })
+    fs.copyFileSync(path.join(FIXTURE_PROJECT, 'basic.jsonl'), path.join(proj, 'basic.jsonl'))
+    const rank = () => run(['rank', '--project', proj, '--json'], { env: {}, cwd: t.dir })
+    // A session without subagents has no folder, which is nothing to warn about.
+    assert.equal(rank().stderr, '')
+    unreadableDir(path.join(proj, 'basic'))
+    const r = rank()
+    assert.equal(r.code, 0, r.stderr)
+    assert.equal(JSON.parse(r.stdout).sessions[0].total, 7195)
+    assert.match(r.stderr, /1 subagent folder\(s\) unreadable \[1 ELOOP\]; the tokens of any transcripts in them are left out/)
+  } finally {
+    t.done()
+  }
+})
+
+test('a project folder it cannot list is an error that says so, not a project without transcripts', NO_LOOPS, () => {
+  const t = tempConfig()
+  try {
+    const projects = path.join(t.dir, 'projects')
+    fs.mkdirSync(projects)
+    unreadableDir(path.join(projects, 'p'))
+    const r = run(['rank', '--project', path.join(projects, 'p')], { env: { CLAUDE_CONFIG_DIR: t.dir }, cwd: t.dir })
+    assert.equal(r.code, 2)
+    assert.match(r.stderr, /^token-audit: cannot read .*p: ELOOP$/)
+    // A search of every project names the folder it could not look in.
+    fs.rmSync(projects, { recursive: true })
+    unreadableDir(projects)
+    const s = run(['session', 'abc'], { env: { CLAUDE_CONFIG_DIR: t.dir }, cwd: t.dir })
+    assert.equal(s.code, 2)
+    assert.match(s.stderr, /^token-audit: no session abc under .*\ntoken-audit: warning: cannot read .*projects: ELOOP; it was not searched(?:\n|$)/)
+  } finally {
+    t.done()
+  }
+})
+
+test('a session that holds only the record of an API error has no API calls', () => {
+  const lines = [JSON.stringify({ type: 'assistant', message: { id: 'a', model: '<synthetic>', usage: { input_tokens: 0, output_tokens: 0 } } })]
+  const r = audit(['session', 'basic'], { read: () => lines })
+  assert.equal(r.code, 2)
+  assert.match(r.stderr, /^token-audit: session basic has no API calls yet/)
+})
+
+test('lines and characters that straddle two reads of a transcript come out whole', () => {
+  const t = tempConfig()
+  try {
+    // readLines reads 1 MiB at a time: byte 1048576 falls inside the euro sign of line 2.
+    const lines = ['a'.repeat((1 << 20) - 12), `0123456789€${'b'.repeat(100)}`, 'c'.repeat(1 << 20), 'end €']
+    const file = path.join(t.dir, 'big.jsonl')
+    fs.writeFileSync(file, lines.join('\n'))
+    const bytes = fs.readFileSync(file)
+    assert.equal(bytes[(1 << 20) - 1], 0xe2)
+    assert.equal(bytes[1 << 20], 0x82)
+    // Compared without assert's diff, which would print megabytes.
+    const read = [...readLines(file)]
+    assert.equal(read.length, lines.length)
+    lines.forEach((line, i) => assert.ok(read[i] === line, `line ${i + 1} differs`))
+  } finally {
+    t.done()
+  }
+})
+
 test('a read failure without an error code is still an internal error', () => {
   const r = audit(['session', 'parallel'], { read: failing('parallel.jsonl', undefined) })
   assert.equal(r.code, 1)
@@ -485,6 +554,28 @@ test('--project also takes a working directory, and says which transcripts folde
     assert.equal(direct.code, 0, direct.stderr)
     assert.equal(direct.stderr, '')
   } finally {
+    t.done()
+  }
+})
+
+// Claude Code names the folder after the real path: /tmp/app is /private/tmp/app on macOS.
+test('a working directory reached through a symlink finds its transcripts', () => {
+  const t = tempConfig()
+  const link = path.join(t.dir, 'link')
+  try {
+    const real = path.join(fs.realpathSync(t.dir), 'real')
+    fs.mkdirSync(real)
+    fs.symlinkSync(real, link, 'junction')
+    const proj = path.join(t.dir, 'projects', projectFolderName(real))
+    fs.mkdirSync(proj, { recursive: true })
+    fs.copyFileSync(path.join(FIXTURE_PROJECT, 'parallel.jsonl'), path.join(proj, 'parallel.jsonl'))
+    const env = { CLAUDE_CONFIG_DIR: t.dir }
+    for (const r of [run(['rank', '--project', link, '--json'], { env, cwd: t.dir }), run(['rank', '--json'], { env, cwd: link })]) {
+      assert.equal(r.code, 0, r.stderr)
+      assert.deepEqual(JSON.parse(r.stdout).sessions.map(s => s.id), ['parallel'])
+    }
+  } finally {
+    fs.rmSync(link, { force: true })
     t.done()
   }
 })

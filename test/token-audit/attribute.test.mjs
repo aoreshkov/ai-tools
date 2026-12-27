@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { parseTranscript } from '../../token-audit/skills/token-audit/scripts/lib/transcript.mjs'
 import { readLines } from '../../token-audit/skills/token-audit/scripts/lib/locate.mjs'
 import {
-  REPLY, actionKey, analyzeSession, categoryBreakdown, commandCategory, commandKey, costEq, describe, estimateTokens, projectTotals, sessionTotals, subagentBreakdown,
+  REPLY, actionKey, analyzeSession, categoryBreakdown, categoryOf, commandCategory, commandKey, costEq, describe, estimateTokens, projectTotals, sessionTotals, subagentBreakdown,
 } from '../../token-audit/skills/token-audit/scripts/lib/attribute.mjs'
 
 const fixture = rel => fileURLToPath(new URL(`../fixtures/token-audit/projects/${rel}`, import.meta.url))
@@ -95,6 +95,22 @@ test('command keys keep git subcommands and collapse gradle module paths', () =>
   assert.equal(commandKey('perl -0777 -pi -e s/a/b/ x.kt'), 'perl -i')
 })
 
+test('the value of a gradle option is not taken for a task', () => {
+  for (const args of ['--tests com.foo.BarTest', '--tests "com.foo.*"', '--tests=com.foo.BarTest', '-x lint --tests a.B', '--console plain']) {
+    assert.equal(commandKey(`./gradlew :app:test ${args}`), 'gradlew :*:test', args)
+  }
+  assert.equal(commandKey('gradle -p sub/dir --exclude-task lint check'), 'gradle check')
+  assert.equal(commandKey('./gradlew :a:test --tests a.B :b:lint'), 'gradlew :*:test :*:lint')
+})
+
+test('only a switch that edits in place makes sed or perl an edit', () => {
+  const edits = ['sed -i s/a/b/ f', 'sed -i.bak s/a/b/ f', 'sed -ni /x/p f', 'sed -E -i s/a/b/ f', 'sed --in-place=.bak s/a/b/ f', 'perl -i -pe s/a/b/ f', 'perl -0777pi -e s/a/b/ f', 'perl -lpi.bak -e s/a/b/ f']
+  for (const cmd of edits) assert.deepEqual([commandKey(cmd), commandCategory(cmd)], [`${cmd.split(' ')[0]} -i`, 'edit'], cmd)
+  const reads = ['perl -Mstrict -ne print f', 'perl -MList::Util=sum -lane print f', 'perl -Ilib script.pl', 'perl -mversion -e 1']
+  for (const cmd of reads) assert.deepEqual([commandKey(cmd), commandCategory(cmd)], ['perl', 'other'], cmd)
+  assert.deepEqual([commandKey('sed -n -e s/i/j/p f'), commandCategory('sed -n -e s/i/j/p f')], ['sed', 'read/search'])
+})
+
 test('categories come from the leading command', () => {
   const cases = [
     // The prototype's regex over the whole command got each of these wrong.
@@ -133,6 +149,17 @@ test('categories come from the leading command', () => {
 
 test('tool categories and action keys', () => {
   const tu = (name, input = {}) => ({ name, input })
+  const categories = {
+    subagent: ['Agent', 'Task', 'Workflow'],
+    edit: ['Edit', 'MultiEdit', 'Write', 'NotebookEdit'],
+    'read/search': ['Read', 'Grep', 'Glob', 'LS', 'LSP'],
+    other: ['mcp__x__y', 'Skill', 'WebFetch'],
+  }
+  for (const [category, names] of Object.entries(categories)) {
+    for (const name of names) assert.equal(categoryOf(tu(name)), category, name)
+  }
+  assert.equal(categoryOf(tu('Bash', { command: 'git status' })), 'git')
+  assert.equal(categoryOf(tu('PowerShell', { command: 'Get-Content a.txt' })), 'read/search')
   assert.equal(actionKey(tu('Agent', { subagent_type: 'Explore' })), 'Agent(Explore)')
   assert.equal(actionKey(tu('Agent')), 'Agent(general-purpose)')
   assert.equal(actionKey(tu('Skill', { skill: 'review-kit:review' })), 'Skill(review-kit:review)')
@@ -245,4 +272,19 @@ test('cost-eq uses the given weights', () => {
   const t = { in: 1, cw: 2, cr: 10, out: 1 }
   assert.equal(costEq(t), 1 + 2.5 + 1 + 5)
   assert.equal(costEq(t, { in: 0, cw: 0, cr: 0, out: 1 }), 1)
+})
+
+// Claude Code writes such a record for an API error: no request was answered.
+test('a placeholder record of an API error is not a call', () => {
+  const call = (id, model, usage, extra) => JSON.stringify({ type: 'assistant', ...extra, message: { id, model, usage } })
+  const lines = [
+    call('a', 'big', { input_tokens: 10, cache_read_input_tokens: 90, output_tokens: 5 }),
+    call('b', '<synthetic>', { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 }),
+    call('c', '<synthetic>', { input_tokens: 0, output_tokens: 0 }, { isSidechain: true }),
+  ]
+  const a = analyzeSession(parseTranscript(lines))
+  assert.deepEqual([a.totals.main.calls, a.totals.sub.calls, a.totals.all.total], [1, 0, 105])
+  assert.equal(a.context.avg, 100)
+  assert.deepEqual(a.context.profile, [100, 100, 100, 100, 100])
+  assert.deepEqual(a.actions.map(x => [x.key, x.uses]), [[REPLY, 1]])
 })
