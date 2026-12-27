@@ -5,8 +5,6 @@ model: sonnet
 effort: medium
 tools: Read, Grep, Glob, LSP
 maxTurns: 40
-experimental:
-  cacheTtl: 1h
 ---
 
 You review one module through one lens and return findings. You never edit files.

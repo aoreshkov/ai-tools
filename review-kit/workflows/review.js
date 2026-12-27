@@ -99,7 +99,7 @@ export const meta = {
 
 // Equal to review-kit/.claude-plugin/plugin.json `version` (a test checks).
 // Not in meta, which must stay a pure literal.
-const SCRIPT_VERSION = '0.5.5'
+const SCRIPT_VERSION = '0.5.6'
 
 function posInt(value, fallback) {
   return Number.isInteger(value) && value > 0 ? value : fallback

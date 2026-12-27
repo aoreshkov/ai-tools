@@ -5,8 +5,6 @@ model: opus
 effort: high
 tools: Read, Grep, Glob, LSP
 maxTurns: 20
-experimental:
-  cacheTtl: 1h
 ---
 
 You are given one finding from a code reviewer. Your job is to **refute** it.

@@ -117,7 +117,12 @@ branch or PR.
   turned on (on Pro, the Dynamic workflows row in `/config`). Tested on 2.1.312. 2.1.305
   is the first release that resumes a workflow whose pipeline items run more than one
   agent reliably, which [continuing a run](#continuing-a-run) relies on. The agents also
-  use `omitClaudeMd` (v2.1.271+) and a per-agent cache TTL (v2.1.248+).
+  use `omitClaudeMd` (v2.1.271+).
+- Under zero data retention, a model your organization can use. The planner, verifier and
+  reporter run on `opus`, which is Opus 5.6 from Claude Code 2.1.354, and Opus 5.6
+  [needs data retention](https://code.claude.com/docs/en/zero-data-retention#model-availability-under-zdr)
+  unless Anthropic has cleared your organization for it. If it has not, set
+  `ANTHROPIC_DEFAULT_OPUS_MODEL=claude-opus-5-5`, or pass that ID as `model` for those roles.
 - For a run to wait out a usage limit instead of failing: an interactive session signed
   in with a claude.ai subscription.
 - Keep the machine awake during a long run. A sleeping host (Windows Modern Standby,
@@ -513,10 +518,13 @@ approval, and "don't ask again" has the same effect as the rule.
   and `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1` overrides it entirely. For exactly
   reproducible runs, pass `model` with full model IDs (see
   [Choosing models and effort](#choosing-models-and-effort)).
-- A full sweep runs for longer than the five-minute default prompt-cache lifetime, so
-  the reviewer and verifier set `experimental.cacheTtl: 1h` in their frontmatter (v2.1.248
-  or later). Claude Code ignores `1h` while a subscription is on usage credits. On older
-  versions, `"subagentPromptCacheTtl": "1h"` in your settings does the same job.
+- The agents use the default five-minute prompt cache. Every request that reads the cache
+  restarts its clock, so a sweep can run for hours on it, and a one-hour cache costs 2x
+  the input price to write instead of 1.25x. Repriced over 13 sessions of real runs, five
+  minutes made reviewers 28% and verifiers 31% cheaper than one hour, with every longer
+  pause counted as a full rewrite. If your agents often wait longer than that, on
+  permission prompts for example, set `"subagentPromptCacheTtl": "1h"` in your settings
+  (v2.1.242 or later). It applies to all subagents.
 - The reporter only formats verified data, so it skips loading your CLAUDE.md files.
 - Start narrow. One module, or `maxJobs` at 4, tells you what a full sweep will cost.
 - The caps bound the worst case at `maxJobs * (1 + maxVerifyPerJob * V) + 2` agents, where
@@ -536,13 +544,15 @@ approval, and "don't ask again" has the same effect as the rule.
     `small`, expect to see it. It is advisory, and `maxJobs: 4` stays well below it.
 - Choosing the reviewer model: the planner, verifier and reporter already run on Opus, so
   `model: "opus"` changes only the reviewers. Token counts barely move with the model, but
-  the price per token does. In the seeded-defects eval, three runs per setting on 2.1.311:
-  - Defaults: 15 of 15 seeded defects confirmed, plus 2 of 12 decoy checks, at
-    $1.65–1.94 a run.
-  - `model: "opus"`: 15 of 15 seeded defects, no decoy, at $1.94–2.34 a run.
-  - So Opus reviewers bought precision, not recall. Use `model: { reviewer: "opus" }` for
-    a release gate, where a false alarm costs a person's time, and the defaults for
-    routine sweeps.
+  the price per token does. In the seeded-defects eval of 0.5.5, on Claude Code 2.1.358
+  with Opus 5.6 and Sonnet 5.6:
+  - Defaults, three runs: 15 of 15 seeded defects confirmed and 0 of 12 decoy checks, at
+    $2.06–2.95 a run.
+  - `model: "opus"`, six runs: 30 of 30 seeded defects, at $1.98–2.89 a run. Two of the
+    first 12 decoy checks were confirmed, both for a real bug in the decoy; after its fix,
+    0 of 12.
+  - So Opus reviewers showed no advantage on this small case. Keep the defaults, and
+    compare `model: { reviewer: "opus" }` on your own code before paying for it.
 - Run full sweeps in one long-lived interactive session. A workflow resumes only within
   the session that started it, and only an interactive session signed in to a
   subscription waits out a usage limit; `-p` and scheduled runs simply die at the limit.
@@ -763,7 +773,7 @@ graders, `match: not_contains` included, and prints the defects and decoys confi
 Results go to `review-kit/evals/results/real-run-<time>/`, and the script needs `bash` for
 the scaffold. It makes one run per call, so call it three times to match the case, and
 three more with `--model opus` for the second setting. A run
-took about 90 seconds and cost about a dollar before decoys and votes; expect more now. Pass
+took 96–118 seconds and cost $1.98–2.95 for 0.5.5 on 2.1.358. Pass
 `--keep` to keep the scratch directory. A session that timed out, crashed or exited
 non-zero fails the run whatever the graders say, and `result.json` then sets
 `defectScoresCount` to false. So does a run that lost a reviewer or a verifier, wrote no

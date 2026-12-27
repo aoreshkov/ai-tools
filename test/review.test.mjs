@@ -2427,9 +2427,9 @@ function frontmatter(role) {
   return fm
 }
 
-test('the fan-out roles keep their shared prefix cached for an hour', () => {
+test('the fan-out roles leave the cache lifetime to Claude Code and the user', () => {
   for (const role of ['reviewer', 'verifier']) {
-    assert.deepEqual(frontmatter(role).experimental, { cacheTtl: '1h' }, role)
+    assert.equal(frontmatter(role).experimental, undefined, role)
   }
 })
 
