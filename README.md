@@ -271,6 +271,10 @@ tokens). The averages come from a 62-pair review of a mid-size Kotlin repository
   or high, so it got three votes at the default `votes`.
 - A verifier used 26k tokens, and the reporter 22k–74k (50k is assumed).
 
+When the planner returned entries the run had to drop, or a requested name matched nothing,
+the stop also carries them as `gaps`, and Claude shows them: none of the choices reviews
+them.
+
 Repository size moves these figures far more than the model does. On the small
 seeded-defects scaffold the same reviewers used about 9k tokens, and Sonnet reviewers
 came within 10% of Opus ones. Treat the estimate as an order of magnitude, and use
@@ -307,7 +311,9 @@ There are two ways to continue:
   unchanged. In one run, the planner is skipped, the left pairs are reviewed, the
   unverified findings go to verifiers next to that review, and the confirmed findings are
   carried. The report states the combined coverage, for example "coverage: 62 of 62 (12 in
-  an earlier run)", and lists which pairs earlier runs reviewed. Continuations chain: a
+  an earlier run)", and lists which pairs earlier runs reviewed. It also names the gaps
+  earlier runs found: planner entries dropped as unusable, requested names that matched
+  nothing, and reviewer findings that could not be read. Continuations chain: a
   third run still knows what the first one covered.
 
 With `previous`, `pairs` narrows what is reviewed, and `pairs: []` reviews nothing and
@@ -315,9 +321,10 @@ only re-verifies. `maxJobs`, `verify`, `maxVerifyPerJob`, `votes`, `model`, `eff
 `today`, `out` and the agent overrides work as usual. The continuation does not carry
 them, so `next` says which to pass again. With `verify: false` the relaunch reviews
 without verifying and keeps the earlier unverified findings as they are; leave it out to
-verify them. A continuation without a plan, from a `verifyOnly` run, only re-verifies, so
+verify them. A continuation of a `verifyOnly` run only re-verifies, so
 `maxJobs`, `verify` and `maxVerifyPerJob` stop that run as `bad-args`. `previous`
-supplies the plan, the mode and the diff, so passing `plan`, `carry`, `verifyOnly`,
+supplies the plan, the mode, the diff and the `modules` and `lenses` the earlier run was
+narrowed to, so passing `plan`, `carry`, `verifyOnly`,
 `mode`, `since`, `changed`, `modules` or `lenses` with it stops the run as `bad-args`.
 So does a continuation that changed on the
 way: it carries a digest of its own content, because the calling model re-emits it,
