@@ -27,12 +27,16 @@ const timestamp = v => (typeof v === 'string' && TIMESTAMP.test(v) ? v : null)
 const NAME = /^[A-Za-z0-9][A-Za-z0-9 ._:@/[\]-]{0,79}$/
 export const safeName = v => (typeof v === 'string' && NAME.test(v) ? v : null)
 
+// A record without a message id gets one from its line number, unique in its file only.
+const madeUpId = line => `#${line}`
+export const isMessageId = id => typeof id === 'string' && !id.startsWith('#')
+
 // Returns { calls, toolUses, turns, sidechain, stats }.
 // - calls: one per API response (deduped by message.id), in order of first appearance,
 //   each with the model that answered it (null when absent or of unknown shape).
 // - toolUses: Map tool_use id -> { id, name, input, callIdx, result }.
 // - turns: user prompts that started work.
-// - sidechain: { usage, model } of sidechain records found in this file (older versions wrote
+// - sidechain: { id, usage, model } of sidechain records found in this file (older versions wrote
 //   subagent records into the parent transcript). With { sidechain: true }, the file is a
 //   subagent transcript and its sidechain records are ordinary calls instead.
 export function parseTranscript(lines, { sidechain = false } = {}) {
@@ -103,11 +107,11 @@ export function parseTranscript(lines, { sidechain = false } = {}) {
         }
         const usage = readUsage(msg.usage)
         if (!usage) stats.noUsage++
+        const id = typeof msg.id === 'string' ? msg.id : madeUpId(stats.lines)
         if (o.isSidechain && !sidechain) {
-          if (usage) sideById.set(typeof msg.id === 'string' ? msg.id : `#${stats.lines}`, { usage, model: safeName(msg.model) })
+          if (usage) sideById.set(id, { id, usage, model: safeName(msg.model) })
           break
         }
-        const id = typeof msg.id === 'string' ? msg.id : `#${stats.lines}`
         let call = byId.get(id)
         if (!call) {
           call = { id, idx: calls.length, segment, turn: turn ? turns.length - 1 : null, usage: null, model: null, tools: [] }
@@ -151,16 +155,40 @@ function readUser(o, { calls, toolUses, turns, segment, turn }) {
   return next
 }
 
-// The user's own words, or null for tool results, reminders, command output and the like.
-function promptText(content) {
-  let text = null
-  if (typeof content === 'string') text = content
-  else if (Array.isArray(content) && content[0]?.type === 'text') {
-    text = content.filter(b => b?.type === 'text').map(b => b.text || '').join(' ')
+// Context Claude Code adds next to the user's words, in a text block of its own or in the
+// same one: the element is cut out and the rest of the block is kept.
+const CONTEXT = /<(system-reminder|ide_\w+)(?:\s[^<>]*)?>/g
+// Blocks Claude Code writes in the user's place: dropped whole.
+const MACHINE = /^<(?:task-notification|local-command-[\w-]+|bash-(?:input|stdout|stderr)|user-prompt-submit-hook)\b/
+const COMMAND = /^<command-(?:name|message|args)>/
+
+// Text without its context elements. One that never closes takes the rest of the text with
+// it when it comes first; after other text it is taken for something the user typed.
+function withoutContext(text) {
+  let kept = ''
+  let at = 0
+  CONTEXT.lastIndex = 0
+  for (let m; (m = CONTEXT.exec(text));) {
+    const close = `</${m[1]}>`
+    const end = text.indexOf(close, CONTEXT.lastIndex)
+    const before = kept + text.slice(at, m.index)
+    if (end < 0) return before.trim() ? kept + text.slice(at) : ''
+    kept = `${before} `
+    at = CONTEXT.lastIndex = end + close.length
   }
-  if (text == null) return null
-  text = text.trim()
-  if (text.startsWith('<')) {
+  return kept + text.slice(at)
+}
+
+// The user's own words, or null for tool results, reminders, command output and the like.
+// Text that starts with any other tag is a prompt: people paste HTML and XML.
+function promptText(content) {
+  let blocks = []
+  if (typeof content === 'string') blocks = [content]
+  else if (Array.isArray(content) && content[0]?.type === 'text') {
+    blocks = content.filter(b => b?.type === 'text' && typeof b.text === 'string').map(b => b.text)
+  }
+  let text = blocks.map(b => withoutContext(b).trim()).filter(b => b && !MACHINE.test(b)).join(' ')
+  if (COMMAND.test(text)) {
     // A slash command is a prompt; show it as typed, without its expanded body.
     const name = /<command-name>([^<]*)<\/command-name>/.exec(text)
     if (!name) return null

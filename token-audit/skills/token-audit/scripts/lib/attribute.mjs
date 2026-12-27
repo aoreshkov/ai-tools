@@ -1,6 +1,8 @@
 // Attribution over parsed transcripts: per-call tokens, per-action split, result carry,
 // categories, prompts and per-session totals. Pure: no filesystem, no output.
 
+import { isMessageId } from './transcript.mjs'
+
 // Relative price weights (input, cache write, cache read, output). Relative, not dollars.
 export const DEFAULT_WEIGHTS = Object.freeze({ in: 1, cw: 1.25, cr: 0.1, out: 5 })
 
@@ -37,24 +39,36 @@ export function estimateTokens(result) {
 // ---------------------------------------------------------------------------------------
 // Shell commands
 
-const WORD = String.raw`(?:"[^"]*"|'[^']*'|\$\([^)]*\)|[^\s;&|]+)`
-const ASSIGN = String.raw`[A-Za-z_]\w*=${WORD}?`
+// These run on whole commands taken from transcripts, so they must not backtrack
+// exponentially: each piece of a word starts with a different character (an unpaired quote
+// is a plain one), and assignments are separated by whitespace, so there is one way to
+// read any command.
+const QUOTED = String.raw`"[^"]*"|'[^']*'`
+// `$( … )`, with quoted text and two more levels of parentheses inside it.
+const group = inner => String.raw`\((?:${QUOTED}|[^()"']${inner && `|${inner}`})*\)`
+const SUBSTITUTION = String.raw`\$${group(group(group('')))}`
+const PIECE = String.raw`(?:${QUOTED}|${SUBSTITUTION}|"(?![^"]*")|'(?![^']*')|\$(?!\()|[^\s;&|"'$])`
+const WORD = `${PIECE}+`
+const ASSIGN = String.raw`[A-Za-z_]\w*=${PIECE}*`
 const PREFIXES = [
   new RegExp(String.raw`^(?:cd|pushd|Set-Location|sl)\s+${WORD}\s*(?:&&|;|\n)\s*`, 'i'),
   new RegExp(String.raw`^export\s+${ASSIGN}(?:\s+${ASSIGN})*\s*(?:&&|;|\n)\s*`),
   new RegExp(String.raw`^\$(?:env:)?\w+\s*=\s*${WORD}\s*(?:;|\n)\s*`, 'i'),
   /^\$\w+\s*=\s*/,
-  new RegExp(String.raw`^(?:${ASSIGN}\s*)+(?:&&|;|\n)\s*`),
+  new RegExp(String.raw`^${ASSIGN}(?:\s+${ASSIGN})*\s*(?:&&|;|\n)\s*`),
   new RegExp(String.raw`^(?:${ASSIGN}\s+)+`),
   /^&\s+/,
   /^\(\s*/,
 ]
 
+// Enough of a command to find its first words; the rest can be a heredoc of any size.
+const MAX_COMMAND = 100_000
+
 // Strips leading comments, `cd x &&`, `export VAR=x &&`, `VAR=x &&`, `$env:VAR=x;`,
 // `VAR=x cmd`, and PowerShell's `$v = x;`, `$v = ` and `&`, then splits the rest into words up to the first pipe
 // or separator. A `for` loop is classified by the command in its body.
 export function normalizeCommand(command) {
-  let c = String(command || '').replace(/\\\r?\n/g, ' ').replace(/^(?:\s*#[^\n]*\n)+/, '').trim()
+  let c = String(command || '').slice(0, MAX_COMMAND).replace(/\\\r?\n/g, ' ').replace(/^(?:\s*#[^\n]*\n)+/, '').trim()
   for (let changed = true; changed;) {
     changed = false
     for (const p of PREFIXES) {
@@ -214,6 +228,39 @@ export function sessionTotals(parsed, subagents = [], weights = DEFAULT_WEIGHTS)
     peak: calls.reduce((m, c) => Math.max(m, contextOf(c.usage)), 0),
     compactions: parsed.stats.compactions,
     subagentTranscripts: subagents.length,
+  }
+}
+
+// Every usable response of a session, subagents included, with its message id.
+export function sessionResponses(parsed, subagents = []) {
+  const of = (list, sub) => list.map(c => ({ id: c.id, usage: c.usage, sub }))
+  return [...of(usable(parsed), false), ...of(parsed.sidechain, true), ...of(subagents.flatMap(usable), true)]
+}
+
+// Totals over several sessions, given each one's responses. A forked session's transcript
+// starts with a copy of its parent's records, message ids included: a response that an
+// earlier session in the list also holds is counted there and is `repeated` here. An id the
+// parser made up is only unique within its file, so it never matches another session's.
+export function projectTotals(sessions, weights = DEFAULT_WEIGHTS) {
+  const seen = new Set()
+  const perSession = sessions.map(responses => {
+    const isRepeat = r => isMessageId(r.id) && seen.has(r.id)
+    const repeats = responses.filter(isRepeat)
+    const fresh = responses.filter(r => !isRepeat(r))
+    for (const r of fresh) if (isMessageId(r.id)) seen.add(r.id)
+    return { fresh, repeats }
+  }).map(({ fresh, repeats }) => ({
+    counted: sumUsage(fresh.map(r => r.usage)),
+    sub: sumUsage(fresh.filter(r => r.sub).map(r => r.usage)).total,
+    repeated: sumUsage(repeats.map(r => r.usage)),
+  }))
+  const sum = f => perSession.reduce((n, s) => n + f(s), 0)
+  return {
+    total: sum(s => s.counted.total),
+    costEq: sum(s => costEq(s.counted, weights)),
+    sub: sum(s => s.sub),
+    repeated: { calls: sum(s => s.repeated.calls), total: sum(s => s.repeated.total) },
+    perSession: perSession.map(s => ({ counted: s.counted.total, repeated: s.repeated.total })),
   }
 }
 

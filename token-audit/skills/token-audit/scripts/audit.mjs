@@ -9,7 +9,7 @@ import path from 'node:path'
 import { parseArgs } from 'node:util'
 import { pathToFileURL } from 'node:url'
 import { parseTranscript, safeName, TESTED_MAX_VERSION, compareVersions } from './lib/transcript.mjs'
-import { DEFAULT_WEIGHTS, analyzeSession, sessionTotals } from './lib/attribute.mjs'
+import { DEFAULT_WEIGHTS, analyzeSession, projectTotals, sessionResponses, sessionTotals } from './lib/attribute.mjs'
 import {
   AuditError, configDir, findSession, listSessions, projectForCwd, readLines, realPath, sessionFromPath, subagentFiles, subagentMeta,
 } from './lib/locate.mjs'
@@ -37,6 +37,8 @@ export function run(argv, { env = process.env, cwd = process.cwd(), read = readL
   const stdout = []
   const stderr = []
   let exitZero = argv.includes('--exit-zero')
+  let ctx = null
+  const warnings = () => (ctx ? finishWarnings(ctx) : []).map(w => `token-audit: warning: ${w}`)
   try {
     const opts = parseOptions(argv)
     exitZero = opts.exitZero
@@ -44,14 +46,15 @@ export function run(argv, { env = process.env, cwd = process.cwd(), read = readL
       stdout.push(USAGE)
       return { code: 0, stdout: stdout.join('\n'), stderr: '' }
     }
-    const ctx = { ...opts, config: configDir(opts.configDir, env), cwd, read, meta, warnings: [], versions: new Set(), bad: 0, badVersions: 0, badTimestamps: 0, noUsage: 0, badSubagents: [] }
+    ctx = { ...opts, config: configDir(opts.configDir, env), cwd, read, meta, warnings: [], versions: new Set(), bad: 0, badVersions: 0, badTimestamps: 0, noUsage: 0, badSubagents: [] }
     const result = COMMANDS[opts.command](ctx)
     stdout.push(result)
-    stderr.push(...finishWarnings(ctx).map(w => `token-audit: warning: ${w}`))
+    stderr.push(...warnings())
     return { code: 0, stdout: stdout.join('\n'), stderr: stderr.join('\n') }
   } catch (e) {
     const known = e instanceof AuditError
-    const message = `token-audit: ${known ? e.message : `internal error: ${e?.stack || e}`}`
+    // The warnings collected so far often say why: what was skipped, or where it looked.
+    const message = [`token-audit: ${known ? e.message : `internal error: ${e?.stack || e}`}`, ...warnings()].join('\n')
     const code = known ? e.exitCode : 1
     if (exitZero) return { code: 0, stdout: message, stderr: '' }
     return { code, stdout: '', stderr: code === 1 && known ? `${message}\n\n${USAGE}` : message }
@@ -261,16 +264,15 @@ function rank(ctx) {
     }
     const totals = sessionTotals(parsed, subagents, ctx.weights)
     if (!totals.all.calls) continue
-    sessions.push({ id: s.id, title: parsed.stats.title, first: parsed.stats.first, last: parsed.stats.last, totals, current: s.id === currentId })
+    sessions.push({ id: s.id, title: parsed.stats.title, first: parsed.stats.first, last: parsed.stats.last, totals, responses: sessionResponses(parsed, subagents), current: s.id === currentId })
   }
   if (skipped.length) ctx.warnings.push(skippedWarning(skipped))
   if (!sessions.length) throw new AuditError(`no session in ${projectDir} has usable token data`, 2)
   sessions.sort((a, b) => b.totals.all.total - a.totals.all.total || a.id.localeCompare(b.id))
-  sessions.forEach((s, i) => { s.rank = i + 1 })
-
-  const grand = sessions.reduce((g, s) => ({
-    total: g.total + s.totals.all.total, costEq: g.costEq + s.totals.costEq, sub: g.sub + s.totals.sub.total,
-  }), { total: 0, costEq: 0, sub: 0 })
+  // A session's row holds all of its transcript, as `session` shows it. The project's totals
+  // count a response once, in the highest-ranked session that has it.
+  const grand = projectTotals(sessions.map(s => s.responses), ctx.weights)
+  sessions.forEach((s, i) => { Object.assign(s, { rank: i + 1, ...grand.perSession[i] }) })
   const cur = sessions.find(s => s.current)
   const d = {
     project: path.basename(projectDir), weights: ctx.weights, sessions, skipped, grand,

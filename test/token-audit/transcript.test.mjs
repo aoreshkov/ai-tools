@@ -50,7 +50,7 @@ test('slash commands count as prompts as typed; meta records do not', () => {
 test('sidechain records in a parent transcript are kept apart as subagent usage', () => {
   const p = parse('fixture-project/with-subagents.jsonl')
   assert.equal(p.calls.length, 1)
-  assert.deepEqual(p.sidechain, [{ usage: { in: 0, cw: 40, cr: 0, out: 10 }, model: null }])
+  assert.deepEqual(p.sidechain, [{ id: 'msg_side', usage: { in: 0, cw: 40, cr: 0, out: 10 }, model: null }])
   const sub = parse('fixture-project/with-subagents/subagents/agent-a1.jsonl', { sidechain: true })
   assert.equal(sub.calls.length, 2)
   assert.equal(sub.sidechain.length, 0)
@@ -89,6 +89,37 @@ test('prompts keep the 110-character snippet, whitespace collapsed, and say when
   const exact = parseTranscript([JSON.stringify({ type: 'user', message: { content: 'c'.repeat(110) } })])
   assert.equal(exact.turns[0].text.length, 110)
   assert.equal(exact.turns[0].cut, false)
+})
+
+test('a prompt keeps its words when injected context comes with it', () => {
+  const text = (...parts) => parts.map(t => ({ type: 'text', text: t }))
+  const reminder = '<system-reminder>\nnot the user\n</system-reminder>'
+  const cases = [
+    [text(reminder, 'fix the parser'), 'fix the parser'],
+    [text('<ide_opened_file>a.kt</ide_opened_file>', 'fix it', reminder), 'fix it'],
+    [`${reminder}\nfix the parser`, 'fix the parser'],
+    [`fix the parser\n${reminder}`, 'fix the parser'],
+    // Pasted markup is the user's own text.
+    ['<div class="a">why is this red?</div>', '<div class="a">why is this red?</div>'],
+    ['what does <system-reminder> do?', 'what does <system-reminder> do?'],
+    [text(reminder, '<command-message>review</command-message>\n<command-name>/review</command-name>\n<command-args>src</command-args>'), '/review src'],
+  ]
+  for (const [content, want] of cases) {
+    const p = parseTranscript([JSON.stringify({ type: 'user', message: { content } })])
+    assert.deepEqual(p.turns.map(t => t.text), [want], JSON.stringify(content))
+  }
+})
+
+test('text Claude Code wrote in the user\'s place is not a prompt', () => {
+  for (const content of [
+    '<system-reminder>a</system-reminder>', '<system-reminder>cut off', '<ide_selection>x</ide_selection>',
+    '<task-notification>done</task-notification>\nRead the output file.', '<local-command-stdout>x</local-command-stdout>',
+    '<local-command-caveat>x</local-command-caveat>', '<bash-input>ls</bash-input>', '<bash-stdout>x</bash-stdout><bash-stderr></bash-stderr>',
+    [{ type: 'text', text: '<system-reminder>a</system-reminder>' }], [{ type: 'text' }],
+  ]) {
+    const p = parseTranscript([JSON.stringify({ type: 'user', message: { content } })])
+    assert.deepEqual(p.turns, [], JSON.stringify(content))
+  }
 })
 
 test('versions of an unknown shape are counted, not kept', () => {

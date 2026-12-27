@@ -88,7 +88,11 @@ test('rank in a directory without transcripts warns and exits 2', () => {
   try {
     const r = run(['rank', '--config-dir', t.dir], { env: {}, cwd: t.dir })
     assert.equal(r.code, 2)
-    assert.match(r.stderr, /no session transcripts in/)
+    assert.match(r.stderr, /^token-audit: no session transcripts in/)
+    assert.match(r.stderr, /\ntoken-audit: warning: no transcripts folder for .*pass --session <id>, or --project/)
+    // The skill reads stdout, so --exit-zero puts the warnings there too.
+    const z = run(['rank', '--config-dir', t.dir, '--exit-zero'], { env: {}, cwd: t.dir })
+    assert.deepEqual([z.code, z.stdout, z.stderr], [0, r.stderr, ''])
   } finally {
     t.done()
   }
@@ -255,6 +259,43 @@ test('rank skips a transcript it cannot read, names it and goes on', () => {
   assert.equal(text.code, 0)
   assert.doesNotMatch(text.stdout, /internal error|\n\s+at /)
   assert.match(text.stdout, /skipped 1 unreadable session\(s\): parallel/)
+})
+
+test('an error keeps the warnings that explain it', () => {
+  const every = () => { throw Object.assign(new Error('EACCES'), { code: 'EACCES' }) }
+  const r = audit(['rank', '--project', FIXTURE_PROJECT], { read: every })
+  assert.equal(r.code, 2)
+  assert.match(r.stderr, /^token-audit: no session in .* has usable token data\ntoken-audit: warning: skipped 4 session\(s\) \[4 EACCES\]: basic, /)
+  const bad = audit(['session', 'basic'], { read: () => ['{broken', 'not json'] })
+  assert.equal(bad.code, 2)
+  assert.match(bad.stderr, /has no API calls yet\ntoken-audit: warning: 2 unparsable transcript line\(s\) skipped$/)
+})
+
+// A fork's transcript starts with a copy of its parent's records, message ids included.
+test('responses copied into a forked session are counted once in the project totals', () => {
+  const t = tempConfig()
+  try {
+    const proj = path.join(t.dir, 'projects', 'p')
+    fs.mkdirSync(proj, { recursive: true })
+    const call = (id, out) => JSON.stringify({ type: 'assistant', timestamp: '2026-09-01T10:00:00Z', message: { id, usage: { output_tokens: out } } })
+    const write = (id, ...lines) => fs.writeFileSync(path.join(proj, `${id}.jsonl`), lines.join('\n'))
+    const shared = [call('m1', 100), call('m2', 200)]
+    write('parent', ...shared, call('m3', 50))
+    write('forked', ...shared, call('m4', 400))
+    write('alone', call('m5', 250))
+    const rank = (...extra) => run(['rank', '--project', proj, ...extra], { env: {}, cwd: t.dir })
+    const j = JSON.parse(rank('--json').stdout)
+    assert.deepEqual(j.totals, { sessions: 3, total: 1000, costEq: 5000, subagents: 0, repeated: { calls: 2, total: 300 } })
+    // A row shows the whole transcript, as the session command does.
+    assert.deepEqual(j.sessions.map(s => [s.id, s.total, s.repeated]), [['forked', 700, 0], ['parent', 350, 300], ['alone', 250, 0]])
+    assert.equal(JSON.parse(run(['session', 'parent', '--project', proj, '--json'], { env: {}, cwd: t.dir }).stdout).totals.total, 350)
+    const text = rank().stdout
+    assert.match(text, /3 sessions, 1\.0K tokens .*top 3 = 100% of tokens\n/)
+    assert.match(text, /\n2 repeated call\(s\), 300 tokens, are in more than one session/)
+    assert.doesNotMatch(audit(['rank', '--project', FIXTURE_PROJECT]).stdout, /repeated/)
+  } finally {
+    t.done()
+  }
 })
 
 test('session and categories report a transcript they cannot read as nothing found', () => {

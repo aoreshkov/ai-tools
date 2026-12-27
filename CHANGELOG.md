@@ -1,5 +1,29 @@
 # Changelog
 
+## token-audit 0.3.2
+
+Fixes from a review of the repository by review-kit.
+
+- **A forked session no longer counts its parent's calls again in the project totals.** A
+  fork's transcript starts with a copy of the parent's records, and `rank` counted those
+  responses once per file. The project's total, subagent tokens, cost-eq and top-3 share now
+  count each response once, and a line says how many calls are repeated. A session's row
+  still shows its whole transcript, as `session` does. `--json` gains `totals.repeated`
+  (`calls`, `total`) and `repeated` on each session; nothing else in its shape changed.
+- **A prompt that comes with injected context is no longer dropped.** When the first text
+  was a `system-reminder` or `ide_*` block, or the prompt itself started with pasted HTML or
+  XML, the prompt was skipped and its tokens went to the previous one. The injected element
+  is now cut out and the rest kept.
+- **`session` and `categories` no longer hang on some shell commands.** The patterns that
+  strip `cd`, `export` and `VAR=x` backtracked exponentially on a command with many `=` signs
+  or quoted assignments, such as a long `OTEL_RESOURCE_ATTRIBUTES=a=b,c=d,…`. They now read
+  any command in one way. Values with nested `$( … )`, quotes inside it, or joined quoted
+  parts are stripped whole, so a few commands move to a more accurate action or category.
+- **An error keeps the warnings that explain it.** When every transcript was unreadable or
+  the project's folder was missing, only the error was printed, without the skip reasons or
+  the advice to pass `--session` or `--project`. The warnings now follow the error line, on
+  stdout with `--exit-zero`.
+
 ## token-meter 0.2.3
 
 A fix from a review of the repository by review-kit.

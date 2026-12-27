@@ -21,12 +21,13 @@ deleted, so the ranking covers only what is still on disk.
 | context | Input + cache write + cache read of one call: what the model read to make it. |
 | cost-eq | Tokens weighted by relative price: input 1, cache write 1.25, cache read 0.1, output 5 by default (`--weights` changes them). For comparing sessions, not dollars. |
 | output share of cost-eq (main session) | Output tokens x the output weight, over the cost-eq of the main transcript, subagents left out on both sides. Follows `--weights`. |
+| repeated calls | Responses that are in more than one session's transcript, as when a session is forked and its transcript starts with a copy of the parent's records. The project's total, subagent tokens, cost-eq and top-3 share count each once, in the highest-ranked session that has it. A session's own row and breakdown show its whole transcript, copies included, so the rows can add up to more than the total. |
 | sub | Share of a session's tokens spent in subagents (their transcripts plus sidechain records). |
 | subagents by agent type and model | Subagent tokens grouped by the agent type in a transcript's `agent-<id>.meta.json` and the model of each call. `transcripts` counts the subagent transcripts with a call in that group; `share` is of the session's subagent tokens. `(unknown)` is a type or model the transcript does not record, sidechain records included. The five largest groups are listed and the rest summed (`--top` lists more). |
 | round-trip tokens | An action's share of the call that issued it. A call that issued three tool uses gives each a third; a call with none is `(reply / thinking)`. |
 | ~result | Estimated size of the tool result: characters / 3.5, plus 1,600 per image. |
 | ~carry | ~result x the number of later calls in the same context segment. A compaction ends the segment. It approximates how often a result was re-read. |
-| prompt tokens | Total of the calls between one user prompt and the next. Prompts show as 110-character snippets; one ending in `...` was cut. |
+| prompt tokens | Total of the calls between one user prompt and the next. Prompts show as 110-character snippets; one ending in `...` was cut. Context Claude Code adds (`system-reminder`, `ide_*`) is left out of the snippet; a block it writes itself, such as command output or a task notification, starts no prompt. |
 | parallel | Calls that issued more than one tool use. |
 | compactions | Context compactions (`/compact` or automatic) in the session. |
 
@@ -52,7 +53,8 @@ transcripts folder, `<config>/projects/<name>`, or its working directory, which 
 that folder (the warning says which folder was used). A transcript that cannot be read is
 skipped and named, with its error code; text output names the first five and counts the
 rest, and `--json` lists them all. A subagent transcript that cannot be read is left out
-of its session's figures and counted in a warning; the session is still listed.
+of its session's figures and counted in a warning; the session is still listed. When a
+command ends in an error, the warnings collected until then follow the error line.
 
 ## Limits
 
