@@ -14,7 +14,8 @@
 #   core/.../EventCounter.kt   HashMap, but every access is confined to one thread
 #   core/.../LatencyReport.kt  integer division, but its only caller checks for zero,
 #                              and the rounding down is documented as intended
-#   server/.../AssetHandler.kt File(root, path), but the canonical path is checked
+#   server/.../AssetHandler.kt File(root, path), but the canonical path is checked, and
+#                              a path that cannot be resolved is not found
 #   server/.../MetricsSink.kt  swallowed exception, deliberate, documented and counted
 set -euo pipefail
 
@@ -196,13 +197,22 @@ cat > server/src/main/kotlin/fixture/server/AssetHandler.kt <<'EOF'
 package fixture.server
 
 import java.io.File
+import java.io.IOException
 
-/** Serves static assets from [root] for request paths such as `/img/logo.png`. */
+/**
+ * Serves static assets from [root] for request paths such as `/img/logo.png`.
+ * A path that cannot be resolved, such as one with a NUL character or an
+ * over-long name, names no asset and returns null like any other missing file.
+ */
 class AssetHandler(root: File) {
     private val base = root.canonicalFile.toPath()
 
     fun handle(requestPath: String): ByteArray? {
-        val file = File(base.toFile(), requestPath.removePrefix("/")).canonicalFile
+        val file = try {
+            File(base.toFile(), requestPath.removePrefix("/")).canonicalFile
+        } catch (e: IOException) {
+            return null
+        }
         if (!file.toPath().startsWith(base)) return null
         if (!file.isFile) return null
         return file.readBytes()
