@@ -83,23 +83,23 @@ export function reviewResult(taskOutputs) {
 
 const ROLES = ['planner', 'reviewer', 'verifier', 'reporter']
 
-// Whether every review the session started ran each role on `model`. The prompt only asks
-// for it, and a call without the argument runs the agents' own models.
-export function ranOnModel(toolUses, model) {
+// Whether every review the session started set `key` (model or effort) to `value` for each
+// role. The prompt only asks for it, and a call without the argument runs the agents' own.
+export function ranWith(toolUses, key, value) {
   const calls = toolUses.filter(t => t.name === 'Workflow' && t.input?.name === 'review-kit:review')
   return calls.length > 0 && calls.every(({ input }) => {
     let args = input.args
     if (typeof args === 'string') {
       try { args = JSON.parse(args) } catch { return false }
     }
-    const given = args?.model
-    return given === model || (isObject(given) && ROLES.every(role => given[role] === model))
+    const given = args?.[key]
+    return given === value || (isObject(given) && ROLES.every(role => given[role] === value))
   })
 }
 
 // Why a run's found-* and no-decoy-* results do not measure the workflow, one line each;
 // empty when they do.
-export function scoreProblems({ claudeFailed, results, review, model, toolUses }) {
+export function scoreProblems({ claudeFailed, results, review, model, effort, toolUses }) {
   const passed = name => !!results.find(r => r.name === name)?.ok
   const problems = []
   if (claudeFailed) problems.push('claude did not finish cleanly')
@@ -110,6 +110,8 @@ export function scoreProblems({ claudeFailed, results, review, model, toolUses }
   }
   if (review?.coverage.blocked) problems.push(review.coverage.blocked + ' reviewer(s) failed, so their pairs went unread')
   if (review?.verification.failed) problems.push(review.verification.failed + ' finding(s) went unverified because the verifier failed')
-  if (model && !ranOnModel(toolUses, model)) problems.push('the workflow was not called with model "' + model + '" for every role')
+  for (const [key, value] of Object.entries({ model, effort })) {
+    if (value && !ranWith(toolUses, key, value)) problems.push('the workflow was not called with ' + key + ' "' + value + '" for every role')
+  }
   return problems
 }

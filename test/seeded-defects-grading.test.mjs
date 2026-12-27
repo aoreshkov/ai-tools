@@ -6,7 +6,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
-import { decoysConfirmed, grade, parseGrader, ranOnModel, reviewResult, scoreProblems } from '../scripts/seeded-defects-grading.mjs'
+import { decoysConfirmed, grade, parseGrader, ranWith, reviewResult, scoreProblems } from '../scripts/seeded-defects-grading.mjs'
 
 const GRADERS = new URL('../review-kit/evals/seeded-defects/graders/', import.meta.url)
 const graders = readdirSync(GRADERS).map(f => parseGrader(f, readFileSync(new URL(f, GRADERS), 'utf8')))
@@ -37,7 +37,8 @@ test('the review result is read from the workflow output files', () => {
   assert.equal(reviewResult([output({ ok: false, reason: 'needs-confirmation' }), '', 'null']), null)
 })
 
-test('a --model run counts only when the workflow was called with that model for every role', () => {
+test('a --model or --effort run counts only when the workflow was called with it for every role', () => {
+  const ranOnModel = (toolUses, model) => ranWith(toolUses, 'model', model)
   assert.equal(ranOnModel([call({ today: 'd', model: 'opus' })], 'opus'), true)
   assert.equal(ranOnModel([call(JSON.stringify({ model: 'opus' }))], 'opus'), true)
   assert.equal(ranOnModel([call({ model: { planner: 'opus', reviewer: 'opus', verifier: 'opus', reporter: 'opus' } })], 'opus'), true)
@@ -46,6 +47,8 @@ test('a --model run counts only when the workflow was called with that model for
   }
   assert.equal(ranOnModel([call({ model: 'opus' }), call({})], 'opus'), false, 'a relaunch that dropped it')
   assert.equal(ranOnModel([], 'opus'), false)
+  assert.equal(ranWith([call({ effort: 'medium' })], 'effort', 'medium'), true)
+  assert.equal(ranWith([call({ model: 'medium', effort: { verifier: 'medium' } })], 'effort', 'medium'), false)
 })
 
 test('scores count only for a clean run that lost nothing and wrote its report', () => {
@@ -60,6 +63,7 @@ test('scores count only for a clean run that lost nothing and wrote its report',
     [{ review: review({ coverage: { blocked: 2 } }) }, /^2 reviewer\(s\) failed/],
     [{ review: review({ verification: { failed: 1 } }) }, /^1 finding\(s\) went unverified/],
     [{ model: 'opus', toolUses: [call({})] }, /not called with model "opus"/],
+    [{ model: 'opus', effort: 'medium', toolUses: [call({ model: 'opus' })] }, /not called with effort "medium"/],
   ]
   for (const [over, message] of cases) {
     const problems = scoreProblems({ ...clean, ...over })

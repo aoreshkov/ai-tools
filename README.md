@@ -774,12 +774,13 @@ are left out, and the plugin comes from this checkout. It then applies the case'
 graders, `match: not_contains` included, and prints the defects and decoys confirmed.
 Results go to `review-kit/evals/results/real-run-<time>/`, and the script needs `bash` for
 the scaffold. It makes one run per call, so call it three times to match the case, and
-three more with `--model opus` for the second setting. A run
+three more with `--model opus` for the second setting. `--effort <level>` runs every role
+at that effort, to try a level before changing an agent's own. A run
 took 96–118 seconds and cost $1.98–2.95 for 0.5.5 on 2.1.358. Pass
 `--keep` to keep the scratch directory. A session that timed out, crashed or exited
 non-zero fails the run whatever the graders say, and `result.json` then sets
 `defectScoresCount` to false. So does a run that lost a reviewer or a verifier, wrote no
-report, or was asked for a `--model` the workflow was not called with: `scoreProblems`
+report, or was asked for a `--model` or `--effort` the workflow was not called with: `scoreProblems`
 and the console say which. On a timeout or Ctrl+C the script ends claude's whole process
 tree, the `.cmd` shim's included on Windows.
 

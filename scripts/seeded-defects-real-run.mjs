@@ -10,12 +10,13 @@
 // It calls the model: a manual pre-release check, never CI. Node 22 or later,
 // and `bash` (Git Bash on Windows) for the scaffold script.
 //
-//   node scripts/seeded-defects-real-run.mjs [--keep] [--model <alias or ID>]
+//   node scripts/seeded-defects-real-run.mjs [--keep] [--model <alias or ID>] [--effort <level>]
 //
 // The trace, the report and the grader results land in
 // review-kit/evals/results/real-run-<time>/ (gitignored). The scratch
 // workspace is deleted afterwards unless --keep is passed. --model asks the
-// prompt to run every role on that model, for the release's second setting.
+// prompt to run every role on that model, for the release's second setting;
+// --effort does the same for the effort level.
 
 import { spawn, spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -34,12 +35,24 @@ if (MODEL_AT !== -1 && !/^[\w.:@/[\]-]+$/.test(MODEL || '')) {
   console.error('--model needs a model alias or ID')
   process.exit(2)
 }
+const EFFORT_AT = process.argv.indexOf('--effort')
+const EFFORT = EFFORT_AT === -1 ? undefined : process.argv[EFFORT_AT + 1]
+if (EFFORT_AT !== -1 && !['low', 'medium', 'high', 'xhigh', 'max'].includes(EFFORT)) {
+  console.error('--effort needs low, medium, high, xhigh or max')
+  process.exit(2)
+}
+// It wins over the effort of every call, so the run would not be at the level asked for.
+if (EFFORT && process.env.CLAUDE_CODE_EFFORT_LEVEL) {
+  console.error('unset CLAUDE_CODE_EFFORT_LEVEL first: it overrides --effort')
+  process.exit(2)
+}
 
 // ------------------------------------------------------------- the case --
 
 const promptFile = frontmatter(readFileSync(join(CASE, 'prompt.md'), 'utf8'))
 const PROMPT = promptFile.body.trim() +
-  (MODEL ? '\n\nRun every role on model "' + MODEL + '".' : '')
+  (MODEL ? '\n\nRun every role on model "' + MODEL + '".' : '') +
+  (EFFORT ? '\n\nRun every role at effort "' + EFFORT + '".' : '')
 const MAX_TURNS = Number(scalar(promptFile.head, 'max_turns')) || 30
 const TIMEOUT_S = Number(scalar(promptFile.head, 'timeout_seconds')) || 1800
 const KILL_GRACE_MS = 10_000
@@ -213,11 +226,12 @@ const results = graders.map(g => ({ name: g.name, ...grade(g, { readFile: readWo
 if (existsSync(join(WORK, 'review-report.md'))) copyFileSync(join(WORK, 'review-report.md'), join(OUT, 'review-report.md'))
 
 const review = reviewResult(taskOutputs)
-// Lost agents read as missed defects and unread decoys, and a report on other models is
+// Lost agents read as missed defects and unread decoys, and a report on another model or effort is
 // not the setting asked for: such a run is recorded, and its scores are not.
-const problems = scoreProblems({ claudeFailed, results, review, model: MODEL, toolUses })
+const problems = scoreProblems({ claudeFailed, results, review, model: MODEL, effort: EFFORT, toolUses })
 const summary = {
   model: MODEL || 'each agent\'s own',
+  effort: EFFORT || 'each agent\'s own',
   claudeExit: trace.code,
   timedOut: trace.timedOut,
   interrupted: trace.interrupted || undefined,
