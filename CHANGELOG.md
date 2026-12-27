@@ -1,5 +1,25 @@
 # Changelog
 
+## review-kit 0.5.6
+
+Changes from checking the plugin against Anthropic's guidance for Claude Opus 5.6. Prompts,
+models and effort are unchanged.
+
+- **The reviewer and verifier use the default five-minute prompt cache.** They asked for a
+  one-hour one, which costs 2x the input price to write instead of 1.25x, on the reasoning
+  that a sweep runs longer than five minutes. Each request that reads the cache restarts
+  its clock, so what counts is the pause between requests, not the length of the sweep.
+  Repriced over 13 sessions of real runs (4,390 requests), five minutes is 28% cheaper for
+  reviewers and 31% for verifiers, and cheaper in every session, with each longer pause
+  counted as a full rewrite of the cache. `"subagentPromptCacheTtl": "1h"` in your settings
+  brings the one-hour cache back.
+- The README says what to set where a zero-data-retention organization cannot use Opus 5.6,
+  which `opus` means from Claude Code 2.1.354.
+- The README's eval figures are those of 0.5.5 on Opus 5.6 and Sonnet 5.6. Opus reviewers no
+  longer show fewer false alarms than the default ones, so it no longer recommends them for
+  a release gate.
+- The seeded-defects eval was not run again for this version.
+
 ## review-kit 0.5.5
 
 Fixes from a review of the repository by review-kit.
