@@ -410,6 +410,13 @@ test('--weights rejects empty parts and accepts spaces around numbers', () => {
   assert.deepEqual(JSON.parse(ok.stdout).weights, { in: 1, cw: 1.25, cr: 0.1, out: 5 })
 })
 
+test('the weights line names the lifetime and model weights, or the four that were given', () => {
+  assert.match(audit(['rank', '--project', FIXTURE_PROJECT]).stdout,
+    /input 1, cache write 1\.25 \(1-hour 2\), cache read 0\.1\/0\.05\/0\.025 by model, output 5 \(not dollars\)/)
+  assert.match(audit(['rank', '--project', FIXTURE_PROJECT, '--weights', '1,2,3,4']).stdout,
+    /input 1, cache write 2, cache read 3, output 4 \(not dollars\)/)
+})
+
 test('session text prints the output share of the main session\'s cost-eq, with the weights in use', () => {
   for (const weights of [null, '1,1,1,2']) {
     const extra = weights ? ['--weights', weights] : []

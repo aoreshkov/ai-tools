@@ -24,7 +24,8 @@ Common options:
   --project <transcripts-dir | working-dir>
                               <config>/projects/<name>, or a working directory, mapped to it
   --config-dir <dir>          Claude config dir (default: $CLAUDE_CONFIG_DIR, else ~/.claude)
-  --weights in,cw,cr,out      relative cost weights (default 1,1.25,0.1,5)
+  --weights in,cw,cr,out      relative cost weights for every model and cache lifetime
+                              (default: by model and lifetime, see reference.md)
   --include-subagents <bool>  add subagent transcripts to their session (default true)
   --exit-zero                 report errors on stdout and exit 0
 Figures come from Claude Code's internal transcript format and are estimates.`

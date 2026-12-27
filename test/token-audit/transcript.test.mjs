@@ -14,7 +14,7 @@ const parse = (rel, opts) => parseTranscript(readLines(fixture(rel)), opts)
 test('dedupes assistant records by message.id and keeps the last usage', () => {
   const p = parse('fixture-project/basic.jsonl')
   assert.equal(p.calls.length, 4)
-  assert.deepEqual(p.calls[0].usage, { in: 10, cw: 1000, cr: 0, out: 50 })
+  assert.deepEqual(p.calls[0].usage, { in: 10, cw: 1000, cw1h: 0, cr: 0, out: 50 })
   assert.deepEqual(p.calls[0].tools.map(t => t.name), ['Bash'])
   assert.equal(p.stats.assistantRecords, 5)
 })
@@ -50,7 +50,7 @@ test('slash commands count as prompts as typed; meta records do not', () => {
 test('sidechain records in a parent transcript are kept apart as subagent usage', () => {
   const p = parse('fixture-project/with-subagents.jsonl')
   assert.equal(p.calls.length, 1)
-  assert.deepEqual(p.sidechain, [{ id: 'msg_side', usage: { in: 0, cw: 40, cr: 0, out: 10 }, model: null }])
+  assert.deepEqual(p.sidechain, [{ id: 'msg_side', usage: { in: 0, cw: 40, cw1h: 0, cr: 0, out: 10 }, model: null }])
   const sub = parse('fixture-project/with-subagents/subagents/agent-a1.jsonl', { sidechain: true })
   assert.equal(sub.calls.length, 2)
   assert.equal(sub.sidechain.length, 0)
@@ -154,8 +154,17 @@ test('tolerates missing fields and unknown record types', () => {
     '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"unknown","content":"x"}]}}',
   ])
   assert.equal(p.calls.length, 1)
-  assert.deepEqual(p.calls[0].usage, { in: 0, cw: 0, cr: 0, out: 3 })
+  assert.deepEqual(p.calls[0].usage, { in: 0, cw: 0, cw1h: 0, cr: 0, out: 3 })
   assert.equal(p.stats.noUsage, 1)
+})
+
+test('the one-hour part of a cache write is read, and is never more than the write', () => {
+  const rec = (id, cw, cache_creation) => JSON.stringify({ type: 'assistant', message: { id, usage: { cache_creation_input_tokens: cw, cache_creation } } })
+  const p = parseTranscript([
+    rec('a', 100, { ephemeral_5m_input_tokens: 30, ephemeral_1h_input_tokens: 70 }),
+    rec('b', 100, { ephemeral_1h_input_tokens: 500 }), rec('c', 100, { ephemeral_1h_input_tokens: '70' }), rec('d', 100, null),
+  ])
+  assert.deepEqual(p.calls.map(c => [c.usage.cw, c.usage.cw1h]), [[100, 70], [100, 100], [100, 0], [100, 0]])
 })
 
 test('a usage block without any token count is no usage, not a call that cost nothing', () => {
@@ -164,7 +173,7 @@ test('a usage block without any token count is no usage, not a call that cost no
     '{"type":"assistant","message":{"id":"b","usage":{"input_tokens":null,"output_tokens":"7"}}}',
     '{"type":"assistant","message":{"id":"c","usage":{"cache_read_input_tokens":0}}}',
   ])
-  assert.deepEqual(p.calls.map(c => c.usage), [null, null, { in: 0, cw: 0, cr: 0, out: 0 }])
+  assert.deepEqual(p.calls.map(c => c.usage), [null, null, { in: 0, cw: 0, cw1h: 0, cr: 0, out: 0 }])
   assert.equal(p.stats.noUsage, 2)
 })
 

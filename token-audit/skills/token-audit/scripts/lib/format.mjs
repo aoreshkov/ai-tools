@@ -6,7 +6,6 @@
 // character behind.
 
 import { stripVTControlCharacters } from 'node:util'
-import { costEq } from './attribute.mjs'
 
 export const FORMAT = 'token-audit/1'
 export const COMMAND_WIDTH = 90
@@ -66,8 +65,12 @@ function table(columns, rows) {
   return [line(columns.map(([h]) => h)), ...rows.map(line)]
 }
 
-const weightsLine = w =>
-  `cost-eq = relative weights: input ${w.in}, cache write ${w.cw}, cache read ${w.cr}, output ${w.out} (not dollars)`
+const weightsLine = w => {
+  const cw = w.cw1h == null ? w.cw : `${w.cw} (1-hour ${w.cw1h})`
+  const reads = [...new Set([w.cr, ...Object.values(w.crByModel ?? {})])].sort((a, b) => b - a)
+  const cr = reads.length > 1 ? `${reads.join('/')} by model` : w.cr
+  return `cost-eq = relative weights: input ${w.in}, cache write ${cw}, cache read ${cr}, output ${w.out} (not dollars)`
+}
 
 // ---------------------------------------------------------------------------------------
 // rank
@@ -191,7 +194,7 @@ export function sessionText(d) {
   out.push(`${m.calls} calls, ${tok(m.total)} tokens: input ${tok(m.in)}, cache write ${tok(m.cw)}, cache read ${tok(m.cr)} (${pct(share(m.cr, m.total))}), output ${tok(m.out)}`)
   // The figure the skill's output rule reads: output's part of the main session's cost-eq,
   // under the weights in use. Main transcript only, like the output count above.
-  const outShare = share(d.weights.out * m.out, costEq(m, d.weights))
+  const outShare = share(d.weights.out * m.out, t.mainCostEq)
   out.push(`cost-eq ${tok(t.costEq)} incl. subagents; output share of cost-eq (main session) ${pct(outShare)}; ${weightsLine(d.weights).replace('cost-eq = ', '')}`)
   out.push(`context: peak ${tok(a.context.peak)}, avg ${tok(a.context.avg)}, at 0/25/50/75/100% of calls ${a.context.profile.map(tok).join(' / ')}; compactions ${a.context.compactions}`)
   out.push(`parallel: ${a.parallelCalls} of ${m.calls} calls issued >1 tool use; subagents: ${t.subagentTranscripts} transcript(s), ${t.sub.calls} calls, ${tok(t.sub.total)} tokens`)

@@ -6,7 +6,7 @@
 
 // Newest Claude Code version whose transcripts this parser was checked against. Bump it
 // after checking a newer release's transcripts.
-export const TESTED_MAX_VERSION = '2.1.308'
+export const TESTED_MAX_VERSION = '2.1.358'
 
 // The formatter's prompt width. A longer prompt is kept to this and flagged as cut, so the
 // formatter marks it even when stripped characters make what is left fit.
@@ -207,9 +207,12 @@ const finite = v => typeof v === 'number' && Number.isFinite(v)
 function readUsage(u) {
   if (!u || typeof u !== 'object' || !TOKEN_FIELDS.some(k => finite(u[k]))) return null
   const n = v => (finite(v) ? v : 0)
+  const cw = n(u.cache_creation_input_tokens)
   return {
     in: n(u.input_tokens),
-    cw: n(u.cache_creation_input_tokens),
+    cw,
+    // The part of cw written for one hour, which costs more. Without the split, none of it.
+    cw1h: Math.min(cw, n(u.cache_creation?.ephemeral_1h_input_tokens)),
     cr: n(u.cache_read_input_tokens),
     out: n(u.output_tokens),
   }

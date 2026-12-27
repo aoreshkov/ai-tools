@@ -19,7 +19,7 @@ deleted, so the ranking covers only what is still on disk.
 | call | One API response. A response is split over several transcript records with the same message id; it is counted once. |
 | total | Input + cache write + cache read + output tokens, from the API's usage data. Exact, not estimated. |
 | context | Input + cache write + cache read of one call: what the model read to make it. |
-| cost-eq | Tokens weighted by relative price: input 1, cache write 1.25, cache read 0.1, output 5 by default (`--weights` changes them). For comparing sessions, not dollars. |
+| cost-eq | Tokens weighted by price, relative to the input price of the call's own model: input 1, output 5, cache write 1.25 (2 for the one-hour cache), cache read 0.1 (0.05 on Opus and Sonnet 5.5 and 5.6, 0.025 on Fable and Mythos 5.1 and 5.2). A model not named here gets 0.1. `--weights in,cw,cr,out` replaces these with four numbers for every model and cache lifetime. For comparing sessions, not dollars: a small model's tokens weigh as much as a large one's. |
 | output share of cost-eq (main session) | Output tokens x the output weight, over the cost-eq of the main transcript, subagents left out on both sides. Follows `--weights`. |
 | repeated calls | Responses that are in more than one session's transcript, as when a session is forked and its transcript starts with a copy of the parent's records. The project's total, subagent tokens, cost-eq and top-3 share count each once, in the highest-ranked session that has it. A session's own row and breakdown show its whole transcript, copies included, so the rows can add up to more than the total. |
 | sub | Share of a session's tokens spent in subagents (their transcripts plus sidechain records). |

@@ -583,8 +583,10 @@ re-read that session's context on every step, the very cost it measures.
   Each response is counted once even though the transcript splits it over several records.
   One copied into a forked session counts once in the project's totals too, while each
   session's row shows its whole transcript.
-- `cost-eq` weights tokens by relative price (input 1, cache write 1.25, cache read 0.1,
-  output 5). It is for comparing sessions; for billing figures use `/usage` or the Console.
+- `cost-eq` weights tokens by price relative to input: output 5, cache write 1.25 (2 for the
+  one-hour cache), cache read 0.1, or less on models that charge less for it (0.05 on Opus
+  5.6). Prices differ between models too, which it leaves out. It is for comparing
+  sessions; for billing figures use `/usage` or the Console.
 - Tool-result sizes and their carry (size times the later calls that re-read the result,
   until a compaction) are estimates, marked `~`.
 - Subagent transcripts count toward the session that started them. A session's breakdown

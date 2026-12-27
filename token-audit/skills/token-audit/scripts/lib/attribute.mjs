@@ -3,8 +3,17 @@
 
 import { isMessageId } from './transcript.mjs'
 
-// Relative price weights (input, cache write, cache read, output). Relative, not dollars.
-export const DEFAULT_WEIGHTS = Object.freeze({ in: 1, cw: 1.25, cr: 0.1, out: 5 })
+// Relative price weights (input, cache write, one-hour cache write, cache read, output), each
+// relative to the input price of the call's own model. Relative, not dollars. The ratios are
+// the same for every model but for cache reads: `crByModel` lists the models whose reads cost
+// less than `cr`. From the Claude API's pricing page, checked 2026-12-27.
+export const DEFAULT_WEIGHTS = Object.freeze({
+  in: 1, cw: 1.25, cw1h: 2, cr: 0.1, out: 5,
+  crByModel: Object.freeze({
+    'claude-opus-5-5': 0.05, 'claude-opus-5-6': 0.05, 'claude-sonnet-5-5': 0.05, 'claude-sonnet-5-6': 0.05,
+    'claude-fable-5-1': 0.025, 'claude-fable-5-2': 0.025, 'claude-mythos-5-1': 0.025, 'claude-mythos-5-2': 0.025,
+  }),
+})
 
 // Tool results are estimated, not counted: characters / 3.5, and a fixed size per image.
 export const CHARS_PER_TOKEN = 3.5
@@ -13,9 +22,24 @@ export const IMAGE_TOKENS = 1600
 export const REPLY = '(reply / thinking)'
 export const CATEGORIES = ['read/search', 'edit', 'build/test/wait', 'git', 'subagent', 'reply', 'other']
 
-export function costEq(t, w = DEFAULT_WEIGHTS) {
-  return t.in * w.in + t.cw * w.cw + t.cr * w.cr + t.out * w.out
+// A model ID as a provider writes it (`us.anthropic.claude-opus-5-6-v1:0`, `claude-opus-5-6[1m]`)
+// holds the plain one. A digit after it makes it another model (`claude-opus-5-60`).
+function cacheReadWeight(w, model) {
+  for (const [id, cr] of Object.entries((model && w.crByModel) || {})) {
+    const at = model.indexOf(id)
+    if (at >= 0 && !/\d/.test(model[at + id.length] ?? '')) return cr
+  }
+  return w.cr
 }
+
+// Weights without `cw1h` or `crByModel` (--weights) apply to every cache write and model.
+export function costEq(t, w = DEFAULT_WEIGHTS, model = null) {
+  const cw1h = t.cw1h ?? 0
+  return t.in * w.in + (t.cw - cw1h) * w.cw + cw1h * (w.cw1h ?? w.cw) + t.cr * cacheReadWeight(w, model) + t.out * w.out
+}
+
+// The weights depend on each call's model, so calls are weighted one by one, not summed first.
+const costOf = (calls, weights) => calls.reduce((n, c) => n + costEq(c.usage, weights, c.model), 0)
 
 export function sumUsage(usages) {
   const t = { calls: 0, in: 0, cw: 0, cr: 0, out: 0, total: 0 }
@@ -235,22 +259,25 @@ const usableSidechain = parsed => parsed.sidechain.filter(madeCall)
 // Totals of one session: its main transcript plus subagent transcripts.
 export function sessionTotals(parsed, subagents = [], weights = DEFAULT_WEIGHTS) {
   const calls = usable(parsed)
+  const subCalls = [...usableSidechain(parsed), ...subagents.flatMap(usable)]
   const main = sumUsage(calls.map(c => c.usage))
-  const sub = sumUsage([...usableSidechain(parsed), ...subagents.flatMap(usable)].map(c => c.usage))
+  const sub = sumUsage(subCalls.map(c => c.usage))
+  const mainCostEq = costOf(calls, weights)
   const all = sumUsage([])
   for (const k of ['calls', 'in', 'cw', 'cr', 'out', 'total']) all[k] = main[k] + sub[k]
   return {
     main, sub, all,
-    costEq: costEq(all, weights),
+    mainCostEq,
+    costEq: mainCostEq + costOf(subCalls, weights),
     peak: calls.reduce((m, c) => Math.max(m, contextOf(c.usage)), 0),
     compactions: parsed.stats.compactions,
     subagentTranscripts: subagents.length,
   }
 }
 
-// Every usable response of a session, subagents included, with its message id.
+// Every usable response of a session, subagents included, with its message id and model.
 export function sessionResponses(parsed, subagents = []) {
-  const of = (list, sub) => list.map(c => ({ id: c.id, usage: c.usage, sub }))
+  const of = (list, sub) => list.map(c => ({ id: c.id, usage: c.usage, model: c.model, sub }))
   return [...of(usable(parsed), false), ...of(usableSidechain(parsed), true), ...of(subagents.flatMap(usable), true)]
 }
 
@@ -268,13 +295,14 @@ export function projectTotals(sessions, weights = DEFAULT_WEIGHTS) {
     return { fresh, repeats }
   }).map(({ fresh, repeats }) => ({
     counted: sumUsage(fresh.map(r => r.usage)),
+    costEq: costOf(fresh, weights),
     sub: sumUsage(fresh.filter(r => r.sub).map(r => r.usage)).total,
     repeated: sumUsage(repeats.map(r => r.usage)),
   }))
   const sum = f => perSession.reduce((n, s) => n + f(s), 0)
   return {
     total: sum(s => s.counted.total),
-    costEq: sum(s => costEq(s.counted, weights)),
+    costEq: sum(s => s.costEq),
     sub: sum(s => s.sub),
     repeated: { calls: sum(s => s.repeated.calls), total: sum(s => s.repeated.total) },
     perSession: perSession.map(s => ({ counted: s.counted.total, repeated: s.repeated.total })),
@@ -298,7 +326,7 @@ export function subagentBreakdown(parsed, subagents = [], weights = DEFAULT_WEIG
   return [...groups.values()]
     .map(g => {
       const t = sumUsage(g.usages)
-      return { agentType: g.agentType, model: g.model, transcripts: g.transcripts.size, ...t, costEq: costEq(t, weights) }
+      return { agentType: g.agentType, model: g.model, transcripts: g.transcripts.size, ...t, costEq: costOf(g.usages.map(usage => ({ usage, model: g.model })), weights) }
     })
     .sort((a, b) => b.total - a.total || String(a.agentType).localeCompare(String(b.agentType)) || String(a.model).localeCompare(String(b.model)))
 }
