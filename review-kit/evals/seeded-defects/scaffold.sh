@@ -218,8 +218,8 @@ import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Sends metric samples to a collector. Metrics are best-effort: a sample the
- * collector cannot take is counted in [dropped] and never retried, so a slow
- * collector cannot hold up request handling.
+ * collector rejects with an IOException is counted in [dropped] and never
+ * retried, so a failed send never fails the request.
  */
 class MetricsSink(private val send: (String) -> Unit) {
     private val droppedCount = AtomicLong()

@@ -168,7 +168,7 @@ directly:
 | `maxJobs`         | `12`, or from budget | Cap on module × lens reviewers; see [Before a capped run](#before-a-capped-run) |
 | `verify`          | `true`               | `false` skips verification; findings report as unconfirmed. Not kept by a continuation: pass it again |
 | `maxVerifyPerJob` | `2`                  | Findings per reviewer sent to verification; the rest report as unverified. Not with `verify: false` |
-| `votes`           | critical and high `3`, others `1` | Independent verifiers per finding, by claimed severity: `1` to `5` for all, or per severity (`{ medium: 3 }`); see [Votes](#votes) |
+| `votes`           | critical and high `3`, others `1` | Independent verifiers per finding, by claimed severity: `1` to `5` for all, or per severity (`{ medium: 3 }`). Not with `verify: false`; see [Votes](#votes) |
 | `agents`          | plugin agents        | Per-role agent overrides, e.g. `{ reviewer: "my:reviewer" }` |
 | `agentPrefix`     | `review-kit:`        | Namespace for the default agents; `""` when they live in `.claude/agents/` |
 | `model`           | each agent's own     | Model alias or full ID for every role (`"opus"`), or per role (`{ reviewer: "haiku" }`); see [Choosing models and effort](#choosing-models-and-effort) |
@@ -342,7 +342,8 @@ A wrong critical or high finding costs the most, so each one gets three independ
 verifiers by default, and a medium or low one gets one. Each of several votes takes its own
 refutation angle, in this order: *reachability* (is there a guard the reviewer missed),
 *handled* (is it caught, retried or defaulted elsewhere) and *deliberate* (is there a design
-reason the code bears out). Past three votes the angles repeat. Every vote still checks
+reason the code bears out). With two votes, the second takes the last two angles; past
+three, the angles repeat. Every vote still checks
 that the cited code says what the finding claims, and whether it is a real defect or a
 preference. All votes use the one
 verifier agent with the angle in the prompt, so they share its prompt cache.
@@ -379,7 +380,9 @@ tokens, so the sizing uses average output measured on a mid-size Kotlin reposito
 up: 4k per reviewer and 2k per verifier, plus 25k for the planner and the reporter
 together. Each module × lens job is costed at its worst case: one reviewer plus
 `maxVerifyPerJob` × the largest `votes` value in verifiers. That is 16k at the defaults
-and 8k with `votes: 1`, so `+500k` runs 29 jobs at the defaults. The budget is a hard
+and 8k with `votes: 1`, so `+500k` runs 29 jobs at the defaults. In a continuation, the
+verifiers of the findings an earlier run left unverified come out of the budget first. The
+budget is a hard
 ceiling, so pass `maxJobs` yourself if the sizing proves wrong for your repo.
 
 #### It fails loudly, not quietly
@@ -422,6 +425,10 @@ Every blocked pair and every finding whose verifier failed keeps its cause, and
 `coverage.failureCauses` groups them, one entry per distinct cause with the pairs or
 findings it hit. A bad `agents`, `model` or `effort` override therefore says what went
 wrong instead of blocking every pair without a word.
+
+A finding whose file is not inside the repository is never sent to a verifier: it is
+dropped, named in the log and listed in `coverage.outsideFindings`. An absolute path into
+the reviewed module is kept, as a repo-relative one.
 
 Verification is counted the same way. A verdict that neither confirms nor refutes a
 finding reports it as unverified (`verifier-inconclusive`), not as checked, and so do votes
@@ -753,8 +760,10 @@ three more with `--model opus` for the second setting. A run
 took about 90 seconds and cost about a dollar before decoys and votes; expect more now. Pass
 `--keep` to keep the scratch directory. A session that timed out, crashed or exited
 non-zero fails the run whatever the graders say, and `result.json` then sets
-`defectScoresCount` to false. On a timeout the script ends claude's whole process tree,
-the `.cmd` shim's included on Windows.
+`defectScoresCount` to false. So does a run that lost a reviewer or a verifier, wrote no
+report, or was asked for a `--model` the workflow was not called with: `scoreProblems`
+and the console say which. On a timeout or Ctrl+C the script ends claude's whole process
+tree, the `.cmd` shim's included on Windows.
 
 Release notes are in [CHANGELOG.md](CHANGELOG.md). To contribute, see
 [CONTRIBUTING.md](CONTRIBUTING.md); to report a vulnerability, see [SECURITY.md](SECURITY.md).

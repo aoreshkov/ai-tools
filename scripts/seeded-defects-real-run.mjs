@@ -22,6 +22,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFile
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { decoysConfirmed, frontmatter, grade, parseGrader, reviewResult, scalar, scoreProblems } from './seeded-defects-grading.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const PLUGIN = join(ROOT, 'review-kit')
@@ -36,53 +37,18 @@ if (MODEL_AT !== -1 && !/^[\w.:@/[\]-]+$/.test(MODEL || '')) {
 
 // ------------------------------------------------------------- the case --
 
-function frontmatter(text) {
-  const m = text.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/)
-  return m ? { head: m[1], body: m[2] } : { head: '', body: text }
-}
-
-function scalar(head, key) {
-  const m = head.match(new RegExp('^' + key + ':\\s*(.*)$', 'm'))
-  if (!m) return undefined
-  const v = m[1].trim()
-  // YAML single quotes: backslashes are literal, '' is one quote.
-  if (v.startsWith("'") && v.endsWith("'")) return v.slice(1, -1).replace(/''/g, "'")
-  return v
-}
-
 const promptFile = frontmatter(readFileSync(join(CASE, 'prompt.md'), 'utf8'))
 const PROMPT = promptFile.body.trim() +
   (MODEL ? '\n\nRun every role on model "' + MODEL + '".' : '')
 const MAX_TURNS = Number(scalar(promptFile.head, 'max_turns')) || 30
 const TIMEOUT_S = Number(scalar(promptFile.head, 'timeout_seconds')) || 1800
 const KILL_GRACE_MS = 10_000
+const POSIX = process.platform !== 'win32'
 
 const graders = readdirSync(join(CASE, 'graders'))
   .filter(f => f.endsWith('.md'))
   .sort()
-  .map(f => {
-    const { head } = frontmatter(readFileSync(join(CASE, 'graders', f), 'utf8'))
-    const type = scalar(head, 'type')
-    const g = { name: f.replace(/\.md$/, ''), type }
-    if (type === 'regex') {
-      g.pattern = new RegExp(scalar(head, 'pattern'), (scalar(head, 'flags') || '') + 'g')
-      g.target = scalar(head, 'target') === 'trace' ? 'trace' : head.match(/^\s+path:\s*(.+)$/m)[1].trim()
-      // As plugin eval reads it: absent is "contains", `not_contains` requires
-      // absence, `count:N` exactly N matches.
-      g.match = scalar(head, 'match') || 'contains'
-      if (!/^(contains|not_contains|count:\d+)$/.test(g.match)) {
-        throw new Error(f + ': regex match ' + g.match + ' is not supported by this script')
-      }
-    } else if (type === 'file_exists') {
-      g.path = scalar(head, 'path')
-    } else if (type === 'tool_used') {
-      g.tool = scalar(head, 'tool')
-      g.inputMatch = new RegExp(scalar(head, 'input_match') || '')
-    } else {
-      throw new Error(f + ': grader type ' + type + ' is not supported by this script')
-    }
-    return g
-  })
+  .map(f => parseGrader(f, readFileSync(join(CASE, 'graders', f), 'utf8')))
 
 // ------------------------------------------------------------- the run --
 
@@ -92,7 +58,11 @@ const OUT = join(PLUGIN, 'evals', 'results', 'real-run-' + stamp)
 const WORK = mkdtempSync(join(tmpdir(), 'review-kit-real-run-'))
 
 console.log('workspace: ' + WORK)
-const scaffold = spawnSync('bash', [join(CASE, 'scaffold.sh').replace(/\\/g, '/')], { cwd: WORK, stdio: 'inherit' })
+// The script goes in on stdin, not as a path: on Windows with WSL, `bash` can be the WSL
+// launcher, which cannot open a C:/ path but starts in the working directory all the same.
+const scaffold = spawnSync('bash', ['-s'], {
+  cwd: WORK, input: readFileSync(join(CASE, 'scaffold.sh')), stdio: ['pipe', 'inherit', 'inherit'],
+})
 if (scaffold.status !== 0) {
   console.error('scaffold failed (exit ' + scaffold.status + (scaffold.error ? ', ' + scaffold.error.message : '') + ')')
   // Nothing ran, so no results folder was made; the workspace goes as it would after a run.
@@ -145,35 +115,53 @@ const trace = await new Promise(done => {
     env: { ...process.env, CLAUDE_CODE_WORKFLOWS: '1' },
     shell: command.shell,
     stdio: ['pipe', 'pipe', 'pipe'],
+    // A process group of its own, so a signal can reach everything claude started
+    detached: POSIX,
   })
   let out = ''
   let err = ''
   let spawnError = ''
   let timedOut = false
+  let interrupted = false
   let settled = false
   const timer = setTimeout(() => {
     timedOut = true
     err += '\n[timed out after ' + TIMEOUT_S + 's]'
     stop()
   }, TIMEOUT_S * 1000)
-  // On Windows, kill() would end only the process Node started: cmd.exe for a
-  // .cmd shim, with claude as its child. taskkill /T ends the whole tree. A
-  // process left holding the pipes would keep 'close' from firing, so after
-  // the kill the run settles on 'exit', or after a grace period at the latest.
-  const stop = () => {
-    if (process.platform === 'win32' && child.pid) {
-      spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
-    } else {
-      child.kill()
-    }
-    child.on('exit', finish)
-    setTimeout(() => finish(null), KILL_GRACE_MS).unref()
+  // kill() would end only the process Node started, not what that one started: on
+  // Windows cmd.exe for a .cmd shim, with claude as its child. taskkill /T ends the
+  // whole tree there, and a signal to the process group does elsewhere.
+  const signalGroup = signal => {
+    try { process.kill(-child.pid, signal) } catch { /* none of the group is left */ }
   }
+  // A process left holding the pipes would keep 'close' from firing, so after the kill
+  // the run settles on 'exit', or after a grace period at the latest. Whatever of the
+  // group is still there by then is killed outright.
+  const stop = () => {
+    if (!child.pid) return finish(null)
+    if (POSIX) signalGroup('SIGTERM')
+    else spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
+    child.on('exit', finish)
+    setTimeout(() => finish(null), KILL_GRACE_MS)
+  }
+  // Ctrl+C reaches only this process's own group, so it is passed on; the run then ends
+  // like one that timed out, with its workspace cleaned up.
+  const interrupt = () => {
+    err += '\n[interrupted]'
+    interrupted = true
+    stop()
+  }
+  process.once('SIGINT', interrupt)
+  process.once('SIGTERM', interrupt)
   const finish = code => {
     if (settled) return
     settled = true
     clearTimeout(timer)
-    done({ text: out, stderr: err, code, spawnError, timedOut })
+    process.off('SIGINT', interrupt)
+    process.off('SIGTERM', interrupt)
+    if (POSIX && child.pid && (timedOut || interrupted)) signalGroup('SIGKILL')
+    done({ text: out, stderr: err, code, spawnError, timedOut, interrupted })
   }
   // A spawn failure may emit 'error' without a 'close', so either one settles.
   child.on('error', e => {
@@ -193,7 +181,7 @@ writeFileSync(join(OUT, 'trace.jsonl'), trace.text)
 if (trace.stderr.trim()) writeFileSync(join(OUT, 'stderr.txt'), trace.stderr)
 // A run that did not finish cleanly fails the script whatever the graders
 // say: a killed or crashed session can still leave a report that passes them.
-const claudeFailed = trace.code !== 0 || trace.timedOut || !!trace.spawnError
+const claudeFailed = trace.code !== 0 || trace.timedOut || trace.interrupted || !!trace.spawnError
 
 // ----------------------------------------------------------- grading --
 
@@ -217,32 +205,22 @@ const taskOutputs = messages
   })
 const traceText = [trace.text, ...taskOutputs].join('\n')
 
-function grade(g) {
-  if (g.type === 'file_exists') {
-    const ok = existsSync(join(WORK, g.path))
-    return { ok, why: g.path + (ok ? ' exists' : ' is missing') }
-  }
-  if (g.type === 'tool_used') {
-    const calls = toolUses.filter(t => t.name === g.tool && g.inputMatch.test(JSON.stringify(t.input)))
-    return { ok: calls.length > 0, why: g.tool + ' called ' + calls.length + 'x with matching input' }
-  }
-  const file = g.target === 'trace' ? null : join(WORK, g.target)
-  const text = file ? (existsSync(file) ? readFileSync(file, 'utf8') : '') : traceText
-  const found = (text.match(g.pattern) || []).length
-  const ok = g.match === 'not_contains' ? found === 0
-    : g.match.startsWith('count:') ? found === Number(g.match.slice(6))
-      : found > 0
-  return { ok, why: found + ' matches in ' + (file ? g.target : 'trace') + (g.match === 'contains' ? '' : ', want ' + g.match) }
+const readWork = path => {
+  const file = join(WORK, path)
+  return existsSync(file) ? readFileSync(file, 'utf8') : null
 }
-
-const results = graders.map(g => ({ name: g.name, ...grade(g) }))
+const results = graders.map(g => ({ name: g.name, ...grade(g, { readFile: readWork, traceText, toolUses }) }))
 if (existsSync(join(WORK, 'review-report.md'))) copyFileSync(join(WORK, 'review-report.md'), join(OUT, 'review-report.md'))
 
-const completed = results.find(r => r.name === 'workflow-completed')
+const review = reviewResult(taskOutputs)
+// Lost agents read as missed defects and unread decoys, and a report on other models is
+// not the setting asked for: such a run is recorded, and its scores are not.
+const problems = scoreProblems({ claudeFailed, results, review, model: MODEL, toolUses })
 const summary = {
   model: MODEL || 'each agent\'s own',
   claudeExit: trace.code,
   timedOut: trace.timedOut,
+  interrupted: trace.interrupted || undefined,
   spawnError: trace.spawnError || undefined,
   seconds,
   costUsd: final?.total_cost_usd,
@@ -250,14 +228,18 @@ const summary = {
   passed: results.filter(r => r.ok).length,
   total: results.length,
   claudeFailed,
-  // The same rule as the exit code: a session that did not finish cleanly
-  // measures nothing, whatever the graders say
-  defectScoresCount: !claudeFailed && !!completed?.ok,
+  // What the workflow itself says went wrong; absent when its result was not read
+  blockedPairs: review?.coverage.blocked,
+  failedVerifications: review?.verification.failed,
+  // A run that lost work, or whose session did not finish cleanly, measures nothing,
+  // whatever the graders say
+  defectScoresCount: !problems.length,
+  scoreProblems: problems,
   // Recall: seeded defects confirmed. Decoys: guarded code confirmed as a
   // defect, the false positives the no-decoy-* graders catch.
   defectsFound: results.filter(r => r.name.startsWith('found-') && r.ok).length,
   defects: results.filter(r => r.name.startsWith('found-')).length,
-  decoysConfirmed: results.filter(r => r.name.startsWith('no-decoy-') && !r.ok).length,
+  decoysConfirmed: decoysConfirmed(results),
   decoys: results.filter(r => r.name.startsWith('no-decoy-')).length,
   graders: results,
 }
@@ -266,6 +248,7 @@ writeFileSync(join(OUT, 'result.json'), JSON.stringify(summary, null, 2))
 console.log('')
 console.log('claude exit ' + trace.code +
   (trace.timedOut ? ' (timed out after ' + TIMEOUT_S + 's)' : '') +
+  (trace.interrupted ? ' (interrupted)' : '') +
   (trace.spawnError ? ' (could not start: ' + trace.spawnError + ')' : ''))
 if (claudeFailed) console.log('claude did not finish cleanly; see stderr.txt. The grader results below do not count.')
 console.log('Workflow tool available: ' + (summary.workflowToolAvailable ? 'yes' : 'NO'))
@@ -276,12 +259,11 @@ console.log(summary.passed + '/' + summary.total + ' graders passed in ' + secon
 console.log('Defects confirmed: ' + summary.defectsFound + '/' + summary.defects +
   '. Decoys confirmed: ' + summary.decoysConfirmed + '/' + summary.decoys + '.')
 if (!summary.defectScoresCount) {
-  console.log((claudeFailed ? 'claude did not finish cleanly' : 'workflow-completed failed') +
-    ', so the found-* and no-decoy-* results do not measure the workflow.')
+  console.log('The found-* and no-decoy-* results do not measure the workflow: ' + problems.join('; ') + '.')
 }
 console.log('results: ' + OUT)
 
 if (KEEP) console.log('workspace kept: ' + WORK)
 else rmSync(WORK, { recursive: true, force: true })
 
-process.exit(!claudeFailed && summary.passed === summary.total ? 0 : 1)
+process.exit(summary.defectScoresCount && summary.passed === summary.total ? 0 : 1)

@@ -39,7 +39,8 @@ A Claude Code plugin marketplace. Public on GitHub as `aoreshkov/ai-tools`.
 - `scripts/seeded-defects-real-run.mjs` - runs the seeded-defects case as a real
   `claude -p` session with workflows on, for when `plugin eval` cannot start the workflow,
   and applies its graders. Model calls; manual, never CI. Keep it out of `test/`, where
-  `node --test` would run it.
+  `node --test` would run it. `seeded-defects-grading.mjs` beside it holds the grading,
+  which `test/seeded-defects-grading.test.mjs` covers without model calls.
 - `docs/` - private analysis and plans. Gitignored; never commit, reference or link it.
 
 ## Checks
