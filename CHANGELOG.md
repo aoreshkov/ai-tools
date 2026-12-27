@@ -20,6 +20,17 @@ Fixes to continued runs, from a review of the repository by review-kit.
   and `next` no longer promises combined coverage for either.
 - Continuations made by earlier versions are still accepted.
 
+## token-meter 0.2.4
+
+A fix from a review of the repository by review-kit.
+
+- **A limit that has reset no longer reads as nearly used up.** The alert line was set
+  only by a measurement, and nothing checked the reset time. A session left idle at 95%
+  kept `5h limit 95%` under the prompt, and a red 95% with `↻0m` in the band, after the
+  window had reset. The alert is now checked again once a minute and leaves out a limit
+  past its reset, and the band shows that limit as `5h --` until Claude Code measures it
+  again.
+
 ## token-meter 0.2.3
 
 A fix from a review of the repository by review-kit.

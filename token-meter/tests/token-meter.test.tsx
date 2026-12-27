@@ -1,7 +1,7 @@
 import type { On } from 'claude-code'
 import { describe, expect, mock, test } from 'claude-code/testing'
 
-import { alertText, bar, branchOf, clip, dirsUp, gitDirOf, isMissing, level, modelName, place, toMeter, tokens, until } from '../hooks/format'
+import { alertText, bar, branchOf, clip, dirsUp, gitDirOf, isExpired, isMissing, level, modelName, place, toMeter, tokens, until } from '../hooks/format'
 
 // 2026-10-11T12:00:00Z, the mock clock's start
 const NOW = Date.parse('2026-10-11T12:00:00Z')
@@ -112,8 +112,24 @@ describe('format', () => {
   })
 
   test('alertText names only what crossed 90%', async () => {
-    expect(alertText(toMeter(CALM))).toBeUndefined()
-    expect(alertText(toMeter(HOT))).toBe('context 92%, 7d limit 95%')
+    expect(alertText(toMeter(CALM), NOW)).toBeUndefined()
+    expect(alertText(toMeter(HOT), NOW)).toBe('context 92%, 7d limit 95%')
+  })
+
+  test('alertText leaves out a limit that has reset, and keeps one with no known reset', async () => {
+    const reset = Date.parse('2026-10-13T12:00:00Z')
+    expect(alertText(toMeter(HOT), reset - 1)).toBe('context 92%, 7d limit 95%')
+    expect(alertText(toMeter(HOT), reset)).toBe('context 92%')
+    const noReset = { ...CALM, rateLimits: [{ kind: 'spend_limit', percentUsed: 104 }] }
+    expect(alertText(toMeter(noReset), reset)).toBe('spend limit 104%')
+  })
+
+  test('isExpired turns true at the reset, and never for a reset that is unknown', async () => {
+    const limit = { kind: 'five_hour', percentUsed: 95, resetsAt: '2026-10-11T12:00:00Z' }
+    expect(isExpired(limit, NOW - 1)).toBe(false)
+    expect(isExpired(limit, NOW)).toBe(true)
+    expect(isExpired({ ...limit, resetsAt: null }, NOW)).toBe(false)
+    expect(isExpired({ ...limit, resetsAt: 'soon' }, NOW)).toBe(false)
   })
 
   test('branchOf reads a branch, or a detached commit, from HEAD', async () => {
@@ -156,6 +172,7 @@ describe('format', () => {
 
 describe('hooks', () => {
   test('a measurement past 90% sets the alert line and a calm one clears it', async ($, on) => {
+    mock.clock(on, { now: NOW })
     const statuses: (string | undefined)[] = []
     on('ui.status', ($, e) => {
       statuses.push(e.text)
@@ -200,6 +217,54 @@ describe('hooks', () => {
     for (const ui of bands) {
       expect(await ui.find({ type: 'Text', text: /⎇ next$/ })).toBeDefined()
       expect(await ui.find({ type: 'Text', text: ' ↻2h9m' })).toBeDefined()
+      await ui.unmount()
+    }
+  })
+
+  test('a limit that resets while the session is idle leaves the alert line and the band', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    stubSession(on)
+    const statuses: (string | undefined)[] = []
+    on('ui.status', ($, e) => {
+      statuses.push(e.text)
+      return { value: undefined }
+    })
+    const limits = [
+      { kind: 'five_hour', percentUsed: 95, resetsAt: '2026-10-11T12:02:00Z' },
+      { kind: 'seven_day', percentUsed: 40, resetsAt: '2026-10-13T12:00:00Z' },
+    ]
+    on('session.usage', () => ({ value: { startedAt: 0, ...CALM, rateLimits: limits } }))
+    on('command.register', ($, e) => ({ value: { command: e.name } }))
+    on('session.start', ($, e) => ({ cwd: e.cwd }))
+    on('session.measure', ($, e) => ({ changed: e.changed }))
+    mock.store(on)
+
+    await $.session.start({ cwd: 'C:\\work\\ai-tools', surface: 'terminal', isInteractive: true })
+    const bands = await Promise.all((['terminal', 'desktop'] as const).map(surface => $.ui.mount({ ...BAND, surface })))
+
+    // Before the reset the minute's refresh keeps the alert
+    await clock.advance(60_000)
+    expect(statuses.at(-1)).toBe('5h limit 95%')
+    for (const ui of bands) {
+      expect(await ui.find({ type: 'Text', text: /^95%$/ })).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: ' ↻1m' })).toBeDefined()
+    }
+
+    // At the reset the old figure goes, with no response to measure; the other limit stays
+    await clock.advance(60_000)
+    expect(statuses.at(-1)).toBeUndefined()
+    for (const ui of bands) {
+      expect(await ui.find({ type: 'Text', text: /^95%$/ })).toBeUndefined()
+      expect(await ui.find({ type: 'Text', text: ' ↻0m' })).toBeUndefined()
+      expect(await ui.find({ type: 'Text', text: /^5h --$/ })).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: /^40%$/ })).toBeDefined()
+    }
+
+    // The next measurement brings the new window's figure
+    await $.session.measure({ ...CALM, rateLimits: [{ kind: 'five_hour', percentUsed: 91, resetsAt: '2026-10-11T17:02:00Z' }], changed: ['rateLimits'] })
+    expect(statuses.at(-1)).toBe('5h limit 91%')
+    for (const ui of bands) {
+      expect(await ui.find({ type: 'Text', text: /^91%$/ })).toBeDefined()
       await ui.unmount()
     }
   })

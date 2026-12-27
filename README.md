@@ -619,14 +619,15 @@ ai-tools ⎇ main  Opus 5.5 high  ctx ░░░░░░░░░░ 5% 48k/1.0M
 - Context use as a bar, a percentage and tokens over the window: green below 70%, yellow
   up to 90%, red from 90%.
 - Each rate-limit window with the time to its reset (claude.ai Pro and Max, or a Claude
-  apps gateway's spend limit).
+  apps gateway's spend limit). Once a window has reset it reads `5h --` until Claude Code
+  measures it again.
 - The session's cost, once it has one.
 
 While context or a limit is at 90% or more, an alert line also shows under the prompt,
-such as `⚠ token-meter: context 92%`, and it clears when the figure drops. The `hide`
-button or `/token-meter hide` hides the band; `/token-meter show` brings it back. Hiding
-is kept until you show the band again: through `/clear`, `/resume` and `/branch`, and in
-later sessions.
+such as `⚠ token-meter: context 92%`. It clears when the figure drops, or within a minute
+of the limit's reset. The `hide` button or `/token-meter hide` hides the band;
+`/token-meter show` brings it back. Hiding is kept until you show the band again: through
+`/clear`, `/resume` and `/branch`, and in later sessions.
 
 It sits beside a custom [status line](https://code.claude.com/docs/en/statusline), not in
 place of one: your status line still renders, and the alert line sits between it and the

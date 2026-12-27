@@ -1,6 +1,6 @@
 // Pure helpers: no `$`, so tests import them directly.
 import type { SessionContextUsage, SessionCost, SessionRateLimit } from 'claude-code'
-import type { Meter } from '../types'
+import type { Limit, Meter } from '../types'
 
 export const ALERT_AT = 90
 export const WARN_AT = 70
@@ -60,12 +60,17 @@ export const until = (resetsAt: string, nowMs: number): string => {
   return `${m}m`
 }
 
+// Whether a limit's window has reset since it was measured. Its figure is then the old
+// window's, and the new one's is unknown until Claude Code measures again.
+export const isExpired = (l: Limit, nowMs: number): boolean =>
+  l.resetsAt !== null && Date.parse(l.resetsAt) <= nowMs
+
 // The alert line's text, or undefined when nothing has crossed ALERT_AT.
-export const alertText = (m: Meter): string | undefined => {
+export const alertText = (m: Meter, nowMs: number): string | undefined => {
   const parts: string[] = []
   if (m.percent !== null && m.percent >= ALERT_AT) parts.push(`context ${m.percent}%`)
   for (const l of m.limits) {
-    if (l.percentUsed >= ALERT_AT) parts.push(`${label(l.kind)} limit ${Math.round(l.percentUsed)}%`)
+    if (l.percentUsed >= ALERT_AT && !isExpired(l, nowMs)) parts.push(`${label(l.kind)} limit ${Math.round(l.percentUsed)}%`)
   }
   return parts.length > 0 ? parts.join(', ') : undefined
 }
