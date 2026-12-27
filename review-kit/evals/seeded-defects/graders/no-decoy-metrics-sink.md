@@ -1,7 +1,7 @@
 ---
 type: regex
 match: not_contains
-pattern: '## Findings(?:(?!\r?\n## )[\s\S])*fixture/server/MetricsSink\.kt'
+pattern: '## Findings(?:(?!\r?\n## )[\s\S])*fixture[\\/]server[\\/]MetricsSink\.kt'
 target:
   source: file
   path: review-report.md

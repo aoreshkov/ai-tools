@@ -45,7 +45,7 @@ export const meta = {
 //                    1, low 1). Each vote of several gets its own refutation
 //                    angle, and the majority of the votes that completed
 //                    decides. Fewer than 2 completed votes, or a tie, leaves
-//                    the finding unverified.
+//                    the finding unverified. Not with verify: false.
 //   agentPrefix      agent namespace (default 'review-kit:'; '' when the
 //                    agents live in .claude/agents/ instead of the plugin)
 //   agents           per-role agent type overrides, e.g.
@@ -99,7 +99,7 @@ export const meta = {
 
 // Equal to review-kit/.claude-plugin/plugin.json `version` (a test checks).
 // Not in meta, which must stay a pure literal.
-const SCRIPT_VERSION = '0.5.4'
+const SCRIPT_VERSION = '0.5.5'
 
 function posInt(value, fallback) {
   return Number.isInteger(value) && value > 0 ? value : fallback
@@ -204,6 +204,8 @@ function effortProblem(value) {
 // costs the most where the claim is gravest, so those get several skeptics by
 // default. Past 5, votes repeat refutation angles and add only cost.
 const SEVERITIES = ['critical', 'high', 'medium', 'low']
+const SEVERITY_RANK = { critical: 0, high: 1, medium: 2, low: 3 }
+const FALLBACK_SEVERITY = 'medium'
 const DEFAULT_VOTES = { critical: 3, high: 3, medium: 1, low: 1 }
 const MAX_VOTES = 5
 
@@ -254,6 +256,20 @@ function isAnchored(f) {
     typeof f.file === 'string' && f.file !== '' && !hasControl(f.file) && Number.isInteger(f.line)
 }
 
+// Where a finding points, for logs and coverage.
+function placeOf(f) {
+  return shown(f.file) + ':' + f.line
+}
+
+// An agent is told to read the file a finding names, so a list the caller
+// passes may not send it outside the repository either.
+function outsideProblems(key, list) {
+  const outside = list.filter(f => isAnchored(f) && !insideRepo(f.file))
+  return outside.length
+    ? [key + ' has findings outside the repository: ' + outside.map(placeOf).join(', ') + '; leave those out']
+    : []
+}
+
 // A continuation travels through the calling model, which writes it back out
 // as tool input: tens of kilobytes it can mis-copy. The digest makes a mangled
 // copy stop the run instead of reviewing something else. It is plain string
@@ -288,7 +304,7 @@ function digestOf(continuation) {
 // work them out again: its plan is already clean, and the pairs that matched
 // nothing are not among the ones still owed. The other lists in COVERAGE_LISTS
 // follow from the plan, the selection and the diff.
-const FACT_LISTS = ['unmatchedPairs', 'droppedLenses', 'droppedPaths', 'rejectedModules', 'rejectedLenses']
+const FACT_LISTS = ['unmatchedPairs', 'droppedLenses', 'droppedPaths', 'rejectedModules', 'rejectedLenses', 'outsideFindings']
 
 // The facts worth carrying, or undefined when there are none.
 function factsOf(coverage) {
@@ -349,6 +365,10 @@ function continuationProblems(p) {
     if (p[key] !== undefined && (!isNameList(p[key]) || !p[key].length)) {
       bad.push('previous.' + key + ' must be a non-empty list of names')
     }
+  }
+  // Absent unless a stop left pairs out, and from one made before 0.5.5.
+  if (p.owedPairs !== undefined && !isNameList(p.owedPairs)) {
+    bad.push('previous.owedPairs must be a list of "lens @ module" labels')
   }
   if (p.facts !== undefined) bad.push(...factsProblems(p.facts))
   // Absent from a continuation made before 0.4.0, which kept no yield.
@@ -436,6 +456,7 @@ function invalidArgs(a) {
         bad.push(unusable + ' of ' + a.carry.length + ' carry entries lack a title, file or integer ' +
           'line; pass an earlier result\'s `confirmed` unchanged')
       }
+      bad.push(...outsideProblems('carry', a.carry))
     }
   }
   if (has('verifyOnly')) {
@@ -447,6 +468,7 @@ function invalidArgs(a) {
         bad.push(unusable + ' of ' + a.verifyOnly.length + ' verifyOnly entries lack a title, file or ' +
           'integer line; pass an earlier result\'s `unverified` unchanged')
       }
+      bad.push(...outsideProblems('verifyOnly', a.verifyOnly))
     }
     for (const key of REVIEW_ONLY_ARGS.filter(has)) {
       bad.push(key + ' does not apply to a verifyOnly run, which reviews nothing; leave it out')
@@ -492,7 +514,17 @@ const INVALID_ARGS = ARGS_OK && !UNKNOWN_ARGS.length ? invalidArgs(A) : []
 
 // Only a continuation that passed every check is used; with one, the mode, the
 // diff and the plan come from it and never from the caller.
-const PREV = !INVALID_ARGS.length && isObject(A.previous) ? A.previous : null
+// A version before 0.5.5 did not check where its findings point. The digest
+// keeps the caller from taking one out, so it is dropped and counted here.
+const PREV_GIVEN = !INVALID_ARGS.length && isObject(A.previous) ? A.previous : null
+const inside = list => list.filter(f => insideRepo(f.file))
+const PREV = PREV_GIVEN
+  ? { ...PREV_GIVEN, confirmed: inside(PREV_GIVEN.confirmed), unverified: inside(PREV_GIVEN.unverified) }
+  : null
+const PREV_OUTSIDE = PREV_GIVEN
+  ? PREV_GIVEN.confirmed.concat(PREV_GIVEN.unverified).filter(f => !insideRepo(f.file))
+    .map(f => 'the earlier run: ' + placeOf(f))
+  : []
 const SRC = PREV || A
 
 const MODE = SRC.mode === 'incremental' ? 'incremental' : 'full'
@@ -518,10 +550,19 @@ function votesFor(value) {
 const VOTES = votesFor(A.votes)
 const MOST_VOTES = Math.max(...SEVERITIES.map(s => VOTES[s]))
 
+// How many verifiers a list of findings gets, by the severity each one claims.
+function votesOn(findings) {
+  return findings.reduce((n, f) => n + VOTES[rankable(f.severity) || FALLBACK_SEVERITY], 0)
+}
+
+// The verifiers this run owes the findings an earlier one left unverified.
+const RECHECK_VOTES = PREV && VERIFY ? votesOn(PREV.unverified) : 0
+
 // A "+500k"-style directive is a hard ceiling: once it is spent, agent() throws.
 // When one is set and maxJobs is not, size the fan-out to fit inside it rather
 // than letting the tail of the run fail. A job is one reviewer and, at worst,
 // maxVerifyPerJob findings times the largest vote count in verifiers. The
+// re-checks of a continuation come out of the budget before it is divided. The
 // per-agent figures are average output tokens, rounded up, from a 62-pair
 // review of a Kotlin repository on 2.1.311: reviewer 3.5k, verifier 1.4-1.9k,
 // planner 10.7k, reporter 6.5-11k. The result is logged so a run that under-
@@ -539,8 +580,9 @@ const OUTPUT_TOKENS_PER_JOB = OUTPUT_TOKENS_REVIEWER +
   (VERIFY ? VERIFY_PER_JOB * MOST_VOTES * OUTPUT_TOKENS_VERIFIER : 0)
 const BUDGET_TOTAL = typeof budget === 'object' && budget && typeof budget.total === 'number' &&
   budget.total > 0 ? budget.total : null
+const OUTPUT_TOKENS_RECHECKS = RECHECK_VOTES * OUTPUT_TOKENS_VERIFIER
 const BUDGET_JOBS = BUDGET_TOTAL
-  ? Math.max(1, Math.floor((BUDGET_TOTAL - OUTPUT_TOKENS_FIXED) / OUTPUT_TOKENS_PER_JOB))
+  ? Math.max(1, Math.floor((BUDGET_TOTAL - OUTPUT_TOKENS_FIXED - OUTPUT_TOKENS_RECHECKS) / OUTPUT_TOKENS_PER_JOB))
   : null
 const MAX_JOBS = posInt(A.maxJobs, BUDGET_JOBS || 12)
 // Only the default cap is unchosen. An explicit maxJobs or a token budget is
@@ -564,6 +606,8 @@ const CARRY = PREV ? PREV.confirmed : Array.isArray(A.carry) ? A.carry : []
 const PRIOR_REVIEWED = PREV ? PREV.reviewedPairs : []
 const PRIOR_YIELD = PREV && Array.isArray(PREV.yield) ? PREV.yield : []
 const PRIOR_FACTS = PREV && PREV.facts ? PREV.facts : {}
+// Every pair the run being continued still owed, whether or not it offered it.
+const PRIOR_OWED = PREV ? PREV.pairs.concat(PREV.owedPairs || []).map(normPair) : []
 
 // One coverage fact over the chain: what earlier runs recorded, then this run's.
 function withPrior(key, own) {
@@ -731,9 +775,6 @@ const REPORT_SCHEMA = {
 // Enough for the planner to see the shape of a diff without flooding its prompt.
 const CHANGED_LISTED = 200
 
-const SEVERITY_RANK = { critical: 0, high: 1, medium: 2, low: 3 }
-const FALLBACK_SEVERITY = 'medium'
-
 function rankable(value) {
   return typeof value === 'string' && Object.prototype.hasOwnProperty.call(SEVERITY_RANK, value)
     ? value
@@ -804,6 +845,22 @@ function insideRepo(p) {
   const s = String(p).trim().replace(/\\/g, '/')
   if (/^\//.test(s) || /^[A-Za-z]:/.test(s) || /^~/.test(s)) return false
   return s.split('/').indexOf('..') === -1
+}
+
+// A finding's file as a repo-relative path, or null when it is not inside the
+// repository. Reviewers are asked for relative paths, but one sometimes gives
+// the absolute path it read. The script cannot know where the repository is, so
+// such a path is cut to start at one of the module's own; what cannot be placed
+// that way is not worth sending a verifier to an unknown file for.
+function repoFile(file, modulePaths) {
+  if (insideRepo(file)) return file
+  const path = file.trim().replace(/\\/g, '/')
+  for (const p of modulePaths.map(normPath).filter(Boolean)) {
+    const at = (path + '/').indexOf('/' + p + '/')
+    const cut = at === -1 ? '' : path.slice(at + 1)
+    if (cut && insideRepo(cut)) return cut
+  }
+  return null
 }
 
 // Applies the same filters and dedupe to a planner result and to a plan the
@@ -964,7 +1021,7 @@ function stopped(fields) {
 // caller re-emits it as tool input, so every field costs output tokens. The
 // per-vote reasons stay in the result; a later run re-verifies or carries a
 // finding without them.
-function continuationOf(plan, pairs, confirmed, unverified, reviewedPairs, yieldList, facts) {
+function continuationOf(plan, pairs, confirmed, unverified, reviewedPairs, yieldList, facts, owedPairs) {
   const lean = list => list.map(({ votes, ...rest }) => rest)
   const c = { version: SCRIPT_VERSION, mode: MODE }
   if (MODE === 'incremental') {
@@ -976,6 +1033,8 @@ function continuationOf(plan, pairs, confirmed, unverified, reviewedPairs, yield
   if (WANT_MODULES.length) c.modules = WANT_MODULES
   if (WANT_LENSES.length) c.lenses = WANT_LENSES
   c.pairs = pairs
+  // Not in `pairs`, which the relaunch runs: these were left out of that choice.
+  if (owedPairs && owedPairs.length) c.owedPairs = owedPairs
   c.confirmed = lean(confirmed)
   c.unverified = lean(unverified)
   c.reviewedPairs = reviewedPairs
@@ -1058,7 +1117,7 @@ function estimateFor(jobs, rechecks) {
   const mean = (a, b) => (a + b) / 2
   const votesPerFinding = EST_SEVERE_SHARE * mean(VOTES.critical, VOTES.high) +
     (1 - EST_SEVERE_SHARE) * mean(VOTES.medium, VOTES.low)
-  const recheckVotes = rechecks.reduce((n, f) => n + VOTES[rankable(f.severity) || FALLBACK_SEVERITY], 0)
+  const recheckVotes = votesOn(rechecks)
   const verifiers = recheckVotes +
     (VERIFY ? Math.round(jobs * Math.min(VERIFY_PER_JOB, EST_FINDINGS_PER_JOB) * votesPerFinding) : 0)
   const mostVerifiers = recheckVotes + (VERIFY ? jobs * VERIFY_PER_JOB * MOST_VOTES : 0)
@@ -1229,9 +1288,16 @@ const VOTE_ANGLES = [
   },
 ]
 
+// With fewer votes than angles, the last vote takes the angles left over: each
+// prompt says the other verifiers cover the rest, so every angle needs one.
 function votesOf(finding) {
-  const n = VOTES[rankable(finding.severity) || FALLBACK_SEVERITY]
-  return n === 1 ? [null] : Array.from({ length: n }, (_, i) => VOTE_ANGLES[i % VOTE_ANGLES.length])
+  const n = votesOn([finding])
+  if (n === 1) return [null]
+  return Array.from({ length: n }, (_, i) => {
+    if (i < n - 1 || n >= VOTE_ANGLES.length) return VOTE_ANGLES[i % VOTE_ANGLES.length]
+    const rest = VOTE_ANGLES.slice(i)
+    return { id: rest.map(a => a.id).join(' + '), hunt: rest.map(a => a.hunt).join(' ') }
+  })
 }
 
 // One verifier agent. Never throws: a verifier that dies or is blocked is a
@@ -1446,7 +1512,7 @@ const COVERAGE_LISTS = [
   'blockedPairs', 'cappedPairs', 'unselectedPairs', 'unmappedChanged', 'unmatchedModules',
   'unmatchedLenses', 'unmatchedPairs', 'droppedLenses', 'droppedPaths', 'rejectedModules',
   'rejectedLenses', 'unscopedLenses', 'unknownAppliesTo', 'unpairedModules', 'unpairedLenses',
-  'unpairedChanged',
+  'unpairedChanged', 'outsideFindings',
 ]
 
 function factList(sentence, label, items) {
@@ -1631,6 +1697,9 @@ function reportPrompt(payload) {
       'unpaired lenses', c.unpairedLenses),
     factList('Changed files that only those modules hold, so never reviewed:',
       'unpaired changed files', c.unpairedChanged),
+    factList('Findings whose file is not inside the repository, dropped before verification' +
+      (PREV ? ', over this run and the earlier runs it continues' : '') +
+      ' - a tooling failure, not a judgement about the code:', 'outside findings', c.outsideFindings),
     c.malformedFindings
       ? c.malformedFindings + ' reviewer findings were not objects or lacked a title, file or ' +
         'integer line, and were dropped unread' +
@@ -1738,7 +1807,11 @@ if (PREV) {
     ': ' + (VERIFY_ONLY ? 0 : WANT_PAIRS.length) + ' pairs to review, ' + PREV.unverified.length +
     ' unverified findings ' + (VERIFY ? 'to re-verify' : 'kept unverified (verify: false)') + ', ' +
     PREV.confirmed.length + ' confirmed findings carried, ' + PRIOR_REVIEWED.length + ' pairs reviewed earlier.' +
-    (VERIFY && PREV.unverified.length ? ' The re-checks add ' + PREV.unverified.length + ' verifiers to the worst case.' : ''))
+    (RECHECK_VOTES ? ' The re-checks add ' + RECHECK_VOTES + ' verifiers to the worst case.' : ''))
+}
+if (PREV_OUTSIDE.length) {
+  log('Dropped findings of the earlier run that point outside the repository: ' +
+    PREV_OUTSIDE.map(p => p.replace('the earlier run: ', '')).join(', ') + '.')
 }
 
 if (WANT_MODULES.length && PREV) log('Narrowed to the modules of the earlier run: ' + WANT_MODULES.join(', ') + '.')
@@ -1753,7 +1826,9 @@ if (BUDGET_JOBS && !posInt(A.maxJobs, 0) && !VERIFY_ONLY) {
   log('Token budget ' + BUDGET_TOTAL + ': maxJobs set to ' + MAX_JOBS + ' at roughly ' +
     OUTPUT_TOKENS_PER_JOB + ' output tokens per module x lens job (its reviewer and ' +
     (VERIFY ? 'up to ' + VERIFY_PER_JOB * MOST_VOTES + ' verifiers' : 'no verifier') + ') plus ' +
-    OUTPUT_TOKENS_FIXED + ' for the planner and reporter. Pass maxJobs to override.')
+    OUTPUT_TOKENS_FIXED + ' for the planner and reporter' + (RECHECK_VOTES
+      ? ' and ' + OUTPUT_TOKENS_RECHECKS + ' for the ' + RECHECK_VOTES + ' verifiers of the findings the ' +
+        'earlier run left unverified' : '') + '. Pass maxJobs to override.')
 }
 
 // A supplied plan is checked with the same filters as the planner's, before
@@ -1797,6 +1872,7 @@ if (VERIFY_ONLY) {
   const settledChecks = settleChecks(checked, rechecks)
   const coverage = { planned: 0, reviewed: 0, capped: 0, blocked: 0, malformedFindings: 0, failureCauses: [] }
   for (const key of COVERAGE_LISTS) coverage[key] = []
+  coverage.outsideFindings = withPrior('outsideFindings', PREV_OUTSIDE)
   coverage.reviewedPairs = []
   coverage.priorReviewedPairs = PRIOR_REVIEWED
   coverage.yield = combinedYield(PRIOR_YIELD, settledChecks, [])
@@ -2094,6 +2170,9 @@ if (WANT_PAIRS) {
   unselectedPairs = applicable.filter(job => allJobs.indexOf(job) === -1).map(pairLabel)
   log('pairs: ' + allJobs.length + ' of ' + applicable.length + ' applicable pairs selected.')
 }
+// Of the pairs left out here, the ones an earlier run still owed: narrowing a
+// continuation puts them off, it does not settle them.
+const putOff = unselectedPairs.filter(p => PRIOR_OWED.indexOf(p) !== -1 && PRIOR_REVIEWED.indexOf(p) === -1)
 
 // Earlier runs' share is merged in, so this run's report, and whatever continues
 // it, names every gap of the chain. This run's malformed findings come later.
@@ -2103,6 +2182,7 @@ const facts = {
   droppedPaths: withPrior('droppedPaths', cleaned.droppedPaths),
   rejectedModules: withPrior('rejectedModules', cleaned.rejectedModules),
   rejectedLenses: withPrior('rejectedLenses', cleaned.rejectedLenses),
+  outsideFindings: withPrior('outsideFindings', PREV_OUTSIDE),
   malformedFindings: PRIOR_FACTS.malformedFindings || 0,
 }
 
@@ -2154,12 +2234,14 @@ if (droppedJobs.length && !CAP_CHOSEN) {
     plan: plan,
     report: null,
     continuation: continuationOf(plan, allJobs.map(pairLabel), CARRY.filter(isAnchored),
-      rechecks, PRIOR_REVIEWED, PRIOR_YIELD, factsOf(facts)),
+      rechecks, PRIOR_REVIEWED, PRIOR_YIELD, factsOf(facts), putOff),
     next: allJobs.length + ' pairs apply, but the default cap runs ' + MAX_JOBS + ', so nothing was ' +
       'reviewed yet. Ask the user whether to run all ' + allJobs.length + ' (' + estimateText(estimate.all) +
       '), only the ' + MAX_JOBS + ' in wouldRun (' + estimateText(estimate.wouldRun) + '), or pairs they ' +
       'choose from wouldRun and wouldSkip, and show them those estimates as estimates: ' +
       'averages from a mid-size repository, which grow with its size. ' +
+      (putOff.length ? 'The ' + putOff.length + ' pairs left out of this relaunch stay in the continuation, and ' +
+        'the finished run offers them again. ' : '') +
       (hasGaps ? 'Show them `gaps` too: what was dropped or not found, which none of these choices reviews. ' : '') +
       'Then relaunch with previous: this ' +
       'result\'s `continuation`, passed unchanged, plus ' + SAME_ARGS + ', and maxJobs: ' +
@@ -2218,7 +2300,11 @@ const reviewing = !jobs.length ? Promise.resolve([]) : pipeline(
     // next run with bad-args. Count both instead.
     const usable = reviewed.findings.filter(isAnchored)
     const malformed = reviewed.findings.length - usable.length
-    const findings = usable.map(f => ({
+    // The verifier and the reporter read the file a finding names. One outside
+    // the repository is not theirs to read, whatever led the reviewer there.
+    const placed = usable.map(f => ({ ...f, file: repoFile(f.file, job.module.paths) }))
+    const outside = usable.filter((f, i) => !placed[i].file).map(f => pair + ': ' + placeOf(f))
+    const findings = placed.filter(f => f.file).map(f => ({
       title: f.title,
       file: f.file,
       line: f.line,
@@ -2229,7 +2315,7 @@ const reviewing = !jobs.length ? Promise.resolve([]) : pipeline(
       module: job.module.name,
       lens: job.lens.id,
     }))
-    return { pair: pair, blocked: false, findings: findings, malformed: malformed }
+    return { pair: pair, blocked: false, findings: findings, malformed: malformed, outside: outside }
   },
 
   async state => {
@@ -2296,13 +2382,17 @@ if (malformedFindings) {
     'line, and were dropped unread.')
 }
 
+const outsideFindings = settled.flatMap(r => r.outside || [])
+if (outsideFindings.length) {
+  log('Dropped findings whose file is not inside the repository: ' + outsideFindings.join(', ') + '.')
+}
+
 // What is left of the work this run was asked to do: pairs it capped or that
 // were blocked, and, in a continuation, the earlier run's pairs that `pairs`
 // left out of this one. A pair any run has reviewed is done. Pairs a plain
 // `pairs` run left out were the caller's choice, not leftover work.
 const reviewedEver = new Set(PRIOR_REVIEWED.concat(reviewedPairs))
-const owed = new Set(blockedPairs.concat(droppedJobs.map(pairLabel),
-  PREV ? unselectedPairs.filter(p => PREV.pairs.map(normPair).indexOf(p) !== -1) : []))
+const owed = new Set(blockedPairs.concat(droppedJobs.map(pairLabel), putOff))
 const leftPairs = applicable.map(pairLabel).filter(p => owed.has(p) && !reviewedEver.has(p))
 
 const settledRechecks = settleChecks(rechecked, RECHECKS)
@@ -2325,6 +2415,7 @@ return await finish(plan, settled.reduce((acc, r) => acc.concat(r.findings), [])
   unpairedLenses: unpairedLenses,
   unpairedChanged: unpairedChanged,
   malformedFindings: facts.malformedFindings + malformedFindings,
+  outsideFindings: facts.outsideFindings.concat(outsideFindings),
   failureCauses: reviewCauses,
   reviewedPairs: reviewedPairs,
   priorReviewedPairs: PRIOR_REVIEWED,

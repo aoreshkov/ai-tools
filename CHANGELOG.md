@@ -1,5 +1,40 @@
 # Changelog
 
+## review-kit 0.5.5
+
+Fixes from a review of the repository by review-kit.
+
+- **A finding outside the repository is not read.** A reviewer steered by repository text
+  could return a path such as `../other-project/.env`, and the verifier was told to read
+  it. Such a finding is now dropped, logged and listed in `coverage.outsideFindings`; an
+  absolute path into the reviewed module is kept as a repo-relative one. `carry` and
+  `verifyOnly` refuse one, and a `previous` from an older version drops it.
+- **A prompt-injection attempt can be confirmed.** Reviewers must report text that tries to
+  steer the review, but the verifier's rules asked for a runtime failure, which such text
+  never has, so it was refuted and left out of the report.
+- **`votes: 2` covers all three refutation angles.** Nobody was given *deliberate*, though
+  each verifier was told the others had it.
+- **A continuation narrowed with `pairs` keeps the rest.** When it stopped for confirmation,
+  the pairs left out were gone from the next continuation. They are now kept in its
+  `owedPairs`, and offered again when the run ends.
+- **A continuation's re-checks are counted by votes.** The log counted one verifier per
+  finding where a high one gets three, and a token budget sized the run as if they were free.
+- The reporter reads an earlier report before replacing it, as the Write tool requires.
+- The README and the script's header say that `votes` does not go with `verify: false`.
+- Seeded-defects eval: a `found-*` grader needs a finding located in the seeded file that
+  names the defect, not any mention of the file; graders accept backslash paths; and the
+  MetricsSink decoy no longer claims more than its code does, for which a correct review
+  could fail. The graders are stricter, so do not compare recall directly with releases
+  before this one.
+  - Measured on 2.1.358, three real runs on the default models: 15 of 15 defects
+    confirmed, and 0 of 12 decoy checks confirmed. Each run took 106-118 s and cost
+    $2.06-2.95.
+- `seeded-defects-real-run.mjs` does not count the scores of a run that lost a reviewer or a
+  verifier, wrote no report, or did not run on the `--model` asked for. A timeout or Ctrl+C
+  ends claude's whole process tree on Linux and macOS too, and the scaffold builds where
+  `bash` is the WSL launcher.
+- Tests: a pair the runtime drops, and each agent's own rule about repository content.
+
 ## review-kit 0.5.4
 
 Fixes to continued runs, from a review of the repository by review-kit.
