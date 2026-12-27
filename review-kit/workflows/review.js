@@ -74,15 +74,16 @@ export const meta = {
 //                    agentPrefix, agents, model, effort, votes, plan and
 //                    carry besides.
 //   previous         a previous result's `continuation`, passed unchanged. It
-//                    supplies the plan, mode, pairs to run (unless `pairs` is
+//                    supplies the plan, mode, the modules and lenses that run
+//                    was narrowed to, the pairs to run (unless `pairs` is
 //                    passed; [] reviews nothing), the confirmed findings to
 //                    carry, the unverified ones to re-verify in this run, and
-//                    the pairs earlier runs reviewed, so the report states the
-//                    combined coverage. Its digest must match. It cannot be
-//                    combined with plan, carry, verifyOnly, mode, since,
-//                    changed, modules or lenses. Without a plan it only
-//                    re-verifies, so maxJobs, verify and maxVerifyPerJob do
-//                    not apply either.
+//                    the pairs earlier runs reviewed and the gaps they found,
+//                    so the report states the combined coverage. Its digest
+//                    must match. It cannot be combined with plan, carry,
+//                    verifyOnly, mode, since, changed, modules or lenses. One
+//                    that continues a verifyOnly run only re-verifies, so
+//                    maxJobs, verify and maxVerifyPerJob do not apply either.
 //
 // The caps bound the worst case at maxJobs * (1 + maxVerifyPerJob * V) + 2
 // agents, where V is the largest `votes` value (3 by default), plus V
@@ -98,7 +99,7 @@ export const meta = {
 
 // Equal to review-kit/.claude-plugin/plugin.json `version` (a test checks).
 // Not in meta, which must stay a pure literal.
-const SCRIPT_VERSION = '0.5.3'
+const SCRIPT_VERSION = '0.5.4'
 
 function posInt(value, fallback) {
   return Number.isInteger(value) && value > 0 ? value : fallback
@@ -283,6 +284,43 @@ function digestOf(continuation) {
   return hex(a) + hex(b)
 }
 
+// Coverage facts a continuation has to hand on, because the relaunch cannot
+// work them out again: its plan is already clean, and the pairs that matched
+// nothing are not among the ones still owed. The other lists in COVERAGE_LISTS
+// follow from the plan, the selection and the diff.
+const FACT_LISTS = ['unmatchedPairs', 'droppedLenses', 'droppedPaths', 'rejectedModules', 'rejectedLenses']
+
+// The facts worth carrying, or undefined when there are none.
+function factsOf(coverage) {
+  const facts = {}
+  for (const key of FACT_LISTS) if (coverage[key].length) facts[key] = coverage[key]
+  if (coverage.malformedFindings) facts.malformedFindings = coverage.malformedFindings
+  return Object.keys(facts).length ? facts : undefined
+}
+
+function factsProblems(facts) {
+  if (!isObject(facts)) return ['previous.facts must be an object']
+  const bad = []
+  for (const key of FACT_LISTS) {
+    const list = facts[key]
+    if (list !== undefined && !(Array.isArray(list) && list.every(v => typeof v === 'string' && !hasControl(v)))) {
+      bad.push('previous.facts.' + key + ' must be a list of strings, each on one line')
+    }
+  }
+  if (facts.malformedFindings !== undefined && !isCount(facts.malformedFindings)) {
+    bad.push('previous.facts.malformedFindings must be a count')
+  }
+  return bad
+}
+
+// True for a continuation of a verifyOnly run, which reviewed nothing and knows
+// nothing of what was. Such a run may have been given a plan, so the plan alone
+// does not tell. The pairs do: a run that reviews leaves every pair it was given
+// either reviewed or still owed.
+function onlyReverifies(p) {
+  return !p.plan || (!p.pairs.length && !p.reviewedPairs.length)
+}
+
 // The shape a continuation must have before its digest is worth checking.
 function continuationProblems(p) {
   if (!isObject(p)) return ['previous must be the `continuation` object from an earlier result']
@@ -306,6 +344,13 @@ function continuationProblems(p) {
       bad.push('previous.' + key + ' has entries without a title, file or integer line')
     }
   }
+  // Absent unless the run was narrowed, and from one made before 0.5.4.
+  for (const key of ['modules', 'lenses']) {
+    if (p[key] !== undefined && (!isNameList(p[key]) || !p[key].length)) {
+      bad.push('previous.' + key + ' must be a non-empty list of names')
+    }
+  }
+  if (p.facts !== undefined) bad.push(...factsProblems(p.facts))
   // Absent from a continuation made before 0.4.0, which kept no yield.
   if (p.yield !== undefined && !(Array.isArray(p.yield) && p.yield.every(isYieldEntry))) {
     bad.push('previous.yield must be a list of { pair, raw, confirmed, refuted } counts')
@@ -417,15 +462,16 @@ function invalidArgs(a) {
     } else {
       const p = a.previous
       const pairs = has('pairs') && isNameList(a.pairs) ? a.pairs : p.pairs
-      if (!p.plan) {
-        // A continuation without a plan runs as verifyOnly, which reviews
-        // nothing, so the review arguments `previous` does not already refuse
-        // would be ignored. pairs gets its own message below.
+      if (onlyReverifies(p)) {
+        // It runs as verifyOnly, which reviews nothing, so the review arguments
+        // `previous` does not already refuse would be ignored. pairs gets its
+        // own message below.
+        const source = p.plan ? 'previous continues a verifyOnly run' : 'previous has no plan'
         const ignored = REVIEW_ONLY_ARGS.filter(k => k !== 'pairs' && PREVIOUS_SUPPLIES.indexOf(k) === -1 && has(k))
         for (const key of ignored) {
-          bad.push(key + ' does not apply: previous has no plan, so this run only re-verifies; leave ' + key + ' out')
+          bad.push(key + ' does not apply: ' + source + ', so this run only re-verifies; leave ' + key + ' out')
         }
-        if (pairs.length) bad.push('previous has no plan, so it cannot review pairs; pass pairs: [] to only re-verify')
+        if (pairs.length) bad.push(source + ', so it cannot review pairs; pass pairs: [] to only re-verify')
       }
       if (!pairs.length && (!p.unverified.length || a.verify === false)) {
         bad.push('previous leaves nothing to do: no pairs to review and ' + (p.unverified.length
@@ -500,12 +546,14 @@ const MAX_JOBS = posInt(A.maxJobs, BUDGET_JOBS || 12)
 // Only the default cap is unchosen. An explicit maxJobs or a token budget is
 // the caller deciding how much to spend, so neither stops to ask.
 const CAP_CHOSEN = posInt(A.maxJobs, 0) > 0 || BUDGET_JOBS !== null
-// A continuation without a plan comes from a verifyOnly run that had none, and
-// can only re-verify, so it runs as one.
+// A continuation of a verifyOnly run can only re-verify, so it runs as one. As a
+// review run it would report every pair of its plan as never reviewed.
 const VERIFY_ONLY = Array.isArray(A.verifyOnly) && A.verifyOnly.length ? A.verifyOnly
-  : PREV && !PREV.plan ? PREV.unverified : null
-const WANT_MODULES = asList(A.modules)
-const WANT_LENSES = asList(A.lenses)
+  : PREV && onlyReverifies(PREV) ? PREV.unverified : null
+// The names as requested, so a continuation narrows as the run it continues did
+// and names what matched nothing again.
+const WANT_MODULES = asList(SRC.modules)
+const WANT_LENSES = asList(SRC.lenses)
 // null when absent; a present list, even an empty one, is a filter. A
 // continuation's pairs apply unless the caller narrows them, and there an
 // empty list means review nothing and only re-verify.
@@ -515,6 +563,13 @@ const CARRY = PREV ? PREV.confirmed : Array.isArray(A.carry) ? A.carry : []
 // what those pairs yielded.
 const PRIOR_REVIEWED = PREV ? PREV.reviewedPairs : []
 const PRIOR_YIELD = PREV && Array.isArray(PREV.yield) ? PREV.yield : []
+const PRIOR_FACTS = PREV && PREV.facts ? PREV.facts : {}
+
+// One coverage fact over the chain: what earlier runs recorded, then this run's.
+function withPrior(key, own) {
+  const prior = PRIOR_FACTS[key] || []
+  return prior.concat(own.filter(v => prior.indexOf(v) === -1))
+}
 
 const ROLES = isObject(A.agents) ? A.agents : {}
 
@@ -909,7 +964,7 @@ function stopped(fields) {
 // caller re-emits it as tool input, so every field costs output tokens. The
 // per-vote reasons stay in the result; a later run re-verifies or carries a
 // finding without them.
-function continuationOf(plan, pairs, confirmed, unverified, reviewedPairs, yieldList) {
+function continuationOf(plan, pairs, confirmed, unverified, reviewedPairs, yieldList, facts) {
   const lean = list => list.map(({ votes, ...rest }) => rest)
   const c = { version: SCRIPT_VERSION, mode: MODE }
   if (MODE === 'incremental') {
@@ -917,11 +972,15 @@ function continuationOf(plan, pairs, confirmed, unverified, reviewedPairs, yield
     c.changed = CHANGED
   }
   c.plan = plan
+  // The plan is kept whole, so the narrowing has to travel beside it.
+  if (WANT_MODULES.length) c.modules = WANT_MODULES
+  if (WANT_LENSES.length) c.lenses = WANT_LENSES
   c.pairs = pairs
   c.confirmed = lean(confirmed)
   c.unverified = lean(unverified)
   c.reviewedPairs = reviewedPairs
   c.yield = yieldList
+  if (facts) c.facts = facts
   c.digest = digestOf(c)
   return c
 }
@@ -1042,7 +1101,8 @@ function finishedNext(left, unverified, capped, planned) {
     lines.push('This run left ' + parts.join(' and ') + '. Ask the user whether to continue. If so, ' + relaunch +
       (left ? ' and maxJobs: ' + left : '') + '. It ' +
       [left ? 'reviews those pairs' : '', unverified ? 're-verifies those findings' : ''].filter(Boolean).join(' and ') +
-      ', and its report states the coverage of both runs, so reuse out to replace this report.')
+      ', and its report ' + (VERIFY_ONLY ? 'carries the findings confirmed so far' : 'states the coverage of both runs') +
+      ', so reuse out to replace this report.')
     if (left && unverified) lines.push('To only verify, add pairs: [].')
   } else {
     // SAME_ARGS repeats verify: false, which reviews the left pairs and
@@ -1573,7 +1633,9 @@ function reportPrompt(payload) {
       'unpaired changed files', c.unpairedChanged),
     c.malformedFindings
       ? c.malformedFindings + ' reviewer findings were not objects or lacked a title, file or ' +
-        'integer line, and were dropped unread - a tooling failure, not a judgement about the code.'
+        'integer line, and were dropped unread' +
+        (PREV ? ', over this run and the earlier runs it continues' : '') +
+        ' - a tooling failure, not a judgement about the code.'
       : '',
     payload.counts.duplicates
       ? payload.counts.duplicates + ' exact duplicates (same file, line and title from several ' +
@@ -1678,6 +1740,9 @@ if (PREV) {
     PREV.confirmed.length + ' confirmed findings carried, ' + PRIOR_REVIEWED.length + ' pairs reviewed earlier.' +
     (VERIFY && PREV.unverified.length ? ' The re-checks add ' + PREV.unverified.length + ' verifiers to the worst case.' : ''))
 }
+
+if (WANT_MODULES.length && PREV) log('Narrowed to the modules of the earlier run: ' + WANT_MODULES.join(', ') + '.')
+if (WANT_LENSES.length && PREV) log('Narrowed to the lenses of the earlier run: ' + WANT_LENSES.join(', ') + '.')
 
 if (VERIFY) {
   log('Votes per finding, by claimed severity: ' + SEVERITIES.map(s => s + ' ' + VOTES[s]).join(', ') +
@@ -2030,6 +2095,17 @@ if (WANT_PAIRS) {
   log('pairs: ' + allJobs.length + ' of ' + applicable.length + ' applicable pairs selected.')
 }
 
+// Earlier runs' share is merged in, so this run's report, and whatever continues
+// it, names every gap of the chain. This run's malformed findings come later.
+const facts = {
+  unmatchedPairs: withPrior('unmatchedPairs', unmatchedPairs),
+  droppedLenses: withPrior('droppedLenses', cleaned.dropped),
+  droppedPaths: withPrior('droppedPaths', cleaned.droppedPaths),
+  rejectedModules: withPrior('rejectedModules', cleaned.rejectedModules),
+  rejectedLenses: withPrior('rejectedLenses', cleaned.rejectedLenses),
+  malformedFindings: PRIOR_FACTS.malformedFindings || 0,
+}
+
 const jobs = allJobs.slice(0, MAX_JOBS)
 const droppedJobs = allJobs.slice(MAX_JOBS)
 
@@ -2056,6 +2132,12 @@ if (droppedJobs.length && !CAP_CHOSEN) {
     ' runs them all) or pairs. Nothing was reviewed.')
   log('Estimate: the ' + jobs.length + ' in wouldRun take ' + estimateText(estimate.wouldRun) + '; all ' +
     allJobs.length + ' take ' + estimateText(estimate.all) + '. ' + EST_BASIS)
+  // No report is written here, so what no choice below will review is returned
+  // for the caller to show.
+  const gaps = { ...factsOf(facts) }
+  if (unmatchedModules.length) gaps.unmatchedModules = unmatchedModules
+  if (unmatchedLenses.length) gaps.unmatchedLenses = unmatchedLenses
+  const hasGaps = Object.keys(gaps).length > 0
   // Whatever an earlier run handed over is handed on, so stopping here loses
   // none of it.
   return stopped({
@@ -2067,16 +2149,19 @@ if (droppedJobs.length && !CAP_CHOSEN) {
     wouldRun: jobs.map(pairLabel),
     wouldSkip: droppedJobs.map(pairLabel),
     estimate: estimate,
+    gaps: hasGaps ? gaps : undefined,
     repoSummary: plan.repoSummary,
     plan: plan,
     report: null,
     continuation: continuationOf(plan, allJobs.map(pairLabel), CARRY.filter(isAnchored),
-      rechecks, PRIOR_REVIEWED, PRIOR_YIELD),
+      rechecks, PRIOR_REVIEWED, PRIOR_YIELD, factsOf(facts)),
     next: allJobs.length + ' pairs apply, but the default cap runs ' + MAX_JOBS + ', so nothing was ' +
       'reviewed yet. Ask the user whether to run all ' + allJobs.length + ' (' + estimateText(estimate.all) +
       '), only the ' + MAX_JOBS + ' in wouldRun (' + estimateText(estimate.wouldRun) + '), or pairs they ' +
       'choose from wouldRun and wouldSkip, and show them those estimates as estimates: ' +
-      'averages from a mid-size repository, which grow with its size. Then relaunch with previous: this ' +
+      'averages from a mid-size repository, which grow with its size. ' +
+      (hasGaps ? 'Show them `gaps` too: what was dropped or not found, which none of these choices reviews. ' : '') +
+      'Then relaunch with previous: this ' +
       'result\'s `continuation`, passed unchanged, plus ' + SAME_ARGS + ', and maxJobs: ' +
       allJobs.length + ', maxJobs: ' + MAX_JOBS + ', or pairs: the chosen labels. A caller that cannot ' +
       'ask passes maxJobs up front.',
@@ -2233,17 +2318,13 @@ return await finish(plan, settled.reduce((acc, r) => acc.concat(r.findings), [])
   unmappedChanged: unmappedChanged,
   unmatchedModules: unmatchedModules,
   unmatchedLenses: unmatchedLenses,
-  unmatchedPairs: unmatchedPairs,
-  droppedLenses: cleaned.dropped,
-  droppedPaths: cleaned.droppedPaths,
-  rejectedModules: cleaned.rejectedModules,
-  rejectedLenses: cleaned.rejectedLenses,
+  ...facts,
   unscopedLenses: unscopedLenses,
   unknownAppliesTo: unknownAppliesTo,
   unpairedModules: unpairedModules,
   unpairedLenses: unpairedLenses,
   unpairedChanged: unpairedChanged,
-  malformedFindings: malformedFindings,
+  malformedFindings: facts.malformedFindings + malformedFindings,
   failureCauses: reviewCauses,
   reviewedPairs: reviewedPairs,
   priorReviewedPairs: PRIOR_REVIEWED,
@@ -2429,7 +2510,7 @@ async function finish(plan, everyFinding, reviewCoverage, leftPairs) {
     unverified: unverified,
     continuation: resumable
       ? continuationOf(plan, leftPairs, confirmed, unverified, unique(PRIOR_REVIEWED.concat(coverage.reviewedPairs)),
-        coverage.yield)
+        coverage.yield, factsOf(coverage))
       : undefined,
     next: resumable ? finishedNext(leftPairs.length, unverified.length, coverage.capped, coverage.planned) : undefined,
   }

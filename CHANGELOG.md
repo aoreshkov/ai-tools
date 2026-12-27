@@ -1,5 +1,25 @@
 # Changelog
 
+## review-kit 0.5.4
+
+Fixes to continued runs, from a review of the repository by review-kit.
+
+- **A continuation keeps the gaps the earlier run found.** Modules, lenses and paths the
+  plan filters dropped, requested names that matched nothing, and the count of reviewer
+  findings that could not be read were lost on a relaunch with `previous`, so its report
+  never said that part of the code went unreviewed. The continuation now carries them and
+  the report states them for the whole chain. A `needs-confirmation` stop, which writes no
+  report, returns them as `gaps`.
+- **A continuation keeps the `modules` and `lenses` of the run it continues.** The relaunch
+  counted every pair outside the request as applicable and never reviewed, so a finished
+  request for 5 pairs read "coverage: 5 of 60". `pairs` with `previous` now selects among
+  the narrowed pairs only.
+- **Continuing a `verifyOnly` run that was given a `plan` only re-verifies.** It ran as a
+  review of nothing and reported every pair of the plan as never reviewed. Like a
+  continuation without a plan, it now refuses `maxJobs`, `verify` and `maxVerifyPerJob`,
+  and `next` no longer promises combined coverage for either.
+- Continuations made by earlier versions are still accepted.
+
 ## token-meter 0.2.5
 
 A fix from a review of the repository by review-kit.
